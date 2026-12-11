@@ -17,20 +17,18 @@ priv enum TableParseMode {
 /// like paragraphs, but otherwise can't have other blocks after them.
 fn FirstPass::scan_next_line_or_lazy_continuation(
   self : FirstPass,
-  bytes : BytesView,
+  text : StringView,
 ) -> LineStart? {
-  let line_start = LineStart::new(bytes)
+  let line_start = LineStart::new(text)
   let tree_position = line_start.scan_containers(self.tree, self.options)
   let current_container = tree_position == self.tree.spine_len()
   let interrupted = !line_start.scan_space(4) &&
     self.scan_paragraph_interrupt(
-      bytes.exact_view(start=line_start.bytes_scanned()),
+      text.exact_view(start=line_start.offset()),
       current_container,
       tree_position,
     )
-  let blank = scan_blank_line(
-      bytes.exact_view(start=line_start.bytes_scanned()),
-    )
+  let blank = scan_blank_line(text.exact_view(start=line_start.offset()))
     is Some(_)
   guard !(interrupted || blank) else { None }
   line_start.scan_all_space()
@@ -45,23 +43,22 @@ fn FirstPass::parse_table(
   head_start : Int32,
   body_start : Int32,
 ) -> Int32? {
-  // filled empty cells are limited to protect against quadratic growth
-  let missing_empty_cells = 0
-  // parse header
-  guard self.parse_table_row_inner(head_start, table_cols, missing_empty_cells)
-    is Some((_sep_start, thead_ix)) else {
+  // One padding budget for the whole table bounds quadratic growth.
+  let max_autocompleted_cells = 1 << 18
+  guard self.parse_table_row_inner(
+      head_start,
+      table_cols,
+      TableHead,
+      max_autocompleted_cells,
+    )
+    is Some((_, head_remaining)) else {
     None
   }
-  self.tree.nodes[thead_ix].item.body = TableHead
-
-  // parse body
-  let mut ix = body_start
-  while true {
-    guard self.parse_table_row(ix, table_cols, missing_empty_cells)
-      is Some((next_ix, _row_ix)) else {
-      break
+  let ix = for ix = body_start, remaining = head_remaining {
+    match self.parse_table_row(ix, table_cols, remaining) {
+      Some((next_ix, next_remaining)) => continue next_ix, next_remaining
+      None => break ix
     }
-    ix = next_ix
   }
 
   self.pop(ix)
@@ -70,33 +67,30 @@ fn FirstPass::parse_table(
 
 ///|
 /// Call this when containers are taken care of.
-/// Returns bytes scanned, row_ix
 fn FirstPass::parse_table_row_inner(
   self : FirstPass,
   ix : Int32,
   row_cells : Int32,
-  missing_empty_cells : Int32,
+  row_body : ItemBody,
+  remaining : Int32,
 ) -> (Int32, Int32)? {
   let mut ix = ix
-  // Limit to prevent a malicious input from causing a denial of service.
-  let max_autocompleted_cells = 1 << 18
 
-  let bytes = self.text
+  let input = self.text
   let mut cells = 0
   let mut final_cell_ix : Int32? = None
-  let mut missing_empty_cells = missing_empty_cells
 
   let old_cur = self.tree.cur()
-  let row_ix = self.tree.append(Item::{ start: ix, end: 0, body: TableRow, })
+  ignore(self.tree.append(Item::{ start: ix, end: 0, body: row_body, }))
   ignore(self.tree.push())
 
   while true {
-    ix += scan_ch(bytes.exact_view(start=ix), b'|')
+    ix += scan_ch(input.exact_view(start=ix), '|')
     let start_ix = ix
-    ix += scan_whitespace_no_nl(bytes.exact_view(start=ix))
+    ix += scan_whitespace_no_nl(input.exact_view(start=ix))
 
-    if scan_eol(bytes.exact_view(start=ix)) is Some(eol_bytes) {
-      ix += eol_bytes
+    if scan_eol(input.exact_view(start=ix)) is Some(eol_len) {
+      ix += eol_len
       break
     }
 
@@ -128,9 +122,10 @@ fn FirstPass::parse_table_row_inner(
   }
 
   // fill empty cells if needed
+  let mut remaining = remaining
   for _ in cells..<row_cells {
-    guard missing_empty_cells < max_autocompleted_cells else { return None }
-    missing_empty_cells += 1
+    guard remaining > 0 else { return None }
+    remaining -= 1
     ignore(self.tree.append(Item::{ start: ix, end: ix, body: TableCell, }))
   }
 
@@ -141,27 +136,27 @@ fn FirstPass::parse_table_row_inner(
 
   ignore(self.pop(ix))
 
-  Some((ix, row_ix))
+  Some((ix, remaining))
 }
 
 ///|
-/// Returns first offset after the row and the tree index of the row.
+/// Returns the first offset after the row and the remaining padding budget.
 fn FirstPass::parse_table_row(
   self : FirstPass,
   ix : Int32,
   row_cells : Int32,
-  missing_empty_cells : Int32,
+  remaining : Int32,
 ) -> (Int32, Int32)? {
   let mut ix = ix
-  let bytes = self.text
-  let line_start = LineStart::new(bytes.exact_view(start=ix))
+  let input = self.text
+  let line_start = LineStart::new(input.exact_view(start=ix))
   let tree_position = line_start.scan_containers(self.tree, self.options)
   let current_container = tree_position == self.tree.spine_len()
   guard current_container else { return None }
   line_start.scan_all_space()
-  ix += line_start.bytes_scanned()
+  ix += line_start.offset()
   guard !scan_paragraph_interrupt_no_table(
-    bytes.exact_view(start=ix),
+    input.exact_view(start=ix),
     current_container,
     self.options.contains(enable_footnotes()),
     self.options.contains(enable_definition_list()),
@@ -171,7 +166,7 @@ fn FirstPass::parse_table_row(
     return None
   }
 
-  self.parse_table_row_inner(ix, row_cells, missing_empty_cells)
+  self.parse_table_row_inner(ix, row_cells, TableRow, remaining)
 }
 
 ///|
@@ -208,7 +203,7 @@ fn FirstPass::parse_paragraph(
     ignore(self.tree.append(item))
   }
 
-  let bytes = self.text
+  let input = self.text
   let mut ix = start_ix
   while true {
     let scan_mode = if self.options.contains(enable_tables()) && ix == start_ix {
@@ -220,9 +215,9 @@ fn FirstPass::parse_paragraph(
 
     // break out when we find a table
     if brk is Some(brk_item) {
-      if brk_item.body is Table(alignment_ix) {
-        let table_cols = self.allocs.alignments[alignment_ix].length()
-        self.tree.nodes[node_ix].item.body = Table(alignment_ix)
+      if brk_item.body is Table(alignment) {
+        let table_cols = alignment.length()
+        self.tree.nodes[node_ix].item.body = Table(alignment)
         // this clears out any stuff we may have appended
         self.tree.nodes[node_ix].child = None
         ignore(self.tree.pop())
@@ -238,32 +233,28 @@ fn FirstPass::parse_paragraph(
     }
 
     ix = next_ix
-    let line_start = LineStart::new(bytes.exact_view(start=ix))
+    let line_start = LineStart::new(input.exact_view(start=ix))
     let tree_position = line_start.scan_containers(self.tree, self.options)
     let current_container = tree_position == self.tree.spine_len()
 
     let trailing_backslash_pos = if brk is Some(brk_item) &&
       brk_item.body is HardBreak(true) &&
-      bytes.length() > brk_item.start &&
-      bytes.unsafe_get(brk_item.start) == b'\\' {
+      input.length() > brk_item.start &&
+      input.unsafe_get(brk_item.start) == '\\' {
       Some(brk_item.start)
     } else {
       None
     }
     if !line_start.scan_space(4) {
-      let ix_new = ix + line_start.bytes_scanned()
+      let ix_new = ix + line_start.offset()
       // first check for non-empty lists, then for other interrupts
-      let suffix = bytes.exact_view(start=ix_new)
+      let suffix = input.exact_view(start=ix_new)
       if self.scan_paragraph_interrupt(suffix, current_container, tree_position) {
         if trailing_backslash_pos is Some(pos) {
           self.tree.append_text(pos, pos + 1)
         }
         break
       }
-      let close_container = self.options.contains(enable_container_extensions()) &&
-        !current_container &&
-        line_start.scan_closing_container_extensions_fence(3)
-      guard !close_container else { break }
     }
     line_start.scan_all_space()
     if line_start.is_at_eol() {
@@ -273,12 +264,7 @@ fn FirstPass::parse_paragraph(
       break
     }
 
-    if self.options.contains(enable_container_extensions()) {
-      let closes = closes_container(self.tree, line_start)
-      guard !closes else { break }
-    }
-
-    ix = next_ix + line_start.bytes_scanned()
+    ix = next_ix + line_start.offset()
     if brk is Some(item) {
       ignore(self.tree.append(item))
     }
@@ -286,25 +272,6 @@ fn FirstPass::parse_paragraph(
 
   self.pop(ix)
   ix
-}
-
-///|
-/// True when `line_start` scans a closing container-extension fence on the
-/// spine: walk from the innermost node, and a closing fence on a container
-/// closes every container above it.
-fn closes_container(tree : Tree[Item], line_start : LineStart) -> Bool {
-  let spine = tree.walk_spine()
-  for idx in 1..<spine.length() {
-    let node_ix = spine[spine.length() - 1 - idx]
-    match tree.nodes[node_ix].item.body {
-      Container(length, _, _) =>
-        if line_start.scan_closing_container_extensions_fence(length) {
-          return true
-        }
-      _ => return false
-    }
-  }
-  false
 }
 
 ///|
@@ -324,43 +291,26 @@ fn FirstPass::parse_line(
   end : Int32?,
   mode : TableParseMode,
 ) -> (Int32, Item?) {
-  let bytes = self.text
-  let bytes_len = bytes.length()
-  let limit = end.unwrap_or(bytes_len)
-  let mut state = LineState::{
-    pipes: 0,
-    last_pipe_ix: start,
-    begin_text: start,
-  }
+  let input = self.text
+  let limit = end.unwrap_or(input.length())
+  let state = LineState::{ pipes: 0, last_pipe_ix: start, begin_text: start, }
 
-  let mut final_ix = limit
-  let mut brk : Item? = None
-
-  let lut = special_bytes(self.options)
-  let mut ix = start
-  let mut done = false
-  while ix < limit && !done {
-    let byte = bytes.unsafe_get(ix)
-    if lut[byte.to_int()] {
-      let (action, new_state) = self.handle_special_byte(
-        ix, byte, mode, limit, bytes_len, start, state,
-      )
-      state = new_state
-      match action {
-        ParseLineAction::Continue(skip) => ix += skip
-        ParseLineAction::BreakWith(end_ix, item) => {
-          final_ix = end_ix
-          brk = item
-          done = true
-        }
-      }
+  let (final_ix, brk) = for ix = start; ix < limit; {
+    let unit = input.unsafe_get(ix)
+    guard unit < 128 && self.special_ascii[unit.to_int()] else {
+      continue ix + 1
     }
-    ix += 1
+    match self.handle_special_ascii(ix, unit, mode, limit, start, state) {
+      Continue(skip) => continue ix + 1 + skip
+      BreakWith(end_ix, item) => break (end_ix, item)
+    }
+  } nobreak {
+    (limit, None)
   }
 
   if brk is None {
     let trailing_whitespace = scan_rev_while(
-      bytes.exact_view(start=state.begin_text, end=final_ix),
+      input.exact_view(start=state.begin_text, end=final_ix),
       c => c.is_ascii_whitespace_no_nl(),
     )
     // need to close text at eof

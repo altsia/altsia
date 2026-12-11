@@ -1,73 +1,53 @@
-//! Special-byte handling for `parse_line`.
+//! ASCII marker handling for `parse_line`.
 
 ///|
-fn FirstPass::handle_special_byte(
+fn FirstPass::handle_special_ascii(
   self : FirstPass,
   ix : Int32,
-  byte : Byte,
+  unit : UInt16,
   mode : TableParseMode,
   limit : Int32,
-  bytes_len : Int32,
   start : Int32,
   state : LineState,
-) -> (ParseLineAction, LineState) {
-  self.handle_special_byte_inner(ix, byte, mode, limit, bytes_len, start, state)
-}
-
-///|
-fn FirstPass::handle_special_byte_inner(
-  self : FirstPass,
-  ix : Int32,
-  byte : Byte,
-  mode : TableParseMode,
-  limit : Int32,
-  bytes_len : Int32,
-  start : Int32,
-  state : LineState,
-) -> (ParseLineAction, LineState) {
-  let bytes = self.text
-  match byte {
-    b'\n' | b'\r' => {
-      guard !is_active_mode(mode) else {
-        return (ParseLineAction::BreakWith(ix, None), state)
-      }
+) -> ParseLineAction {
+  let input = self.text.exact_view(start=0, end=limit)
+  match unit {
+    '\n' | '\r' => {
+      guard !is_active_mode(mode) else { return BreakWith(ix, None) }
 
       let mut i = ix
-      let eol_bytes = scan_eol(bytes.exact_view(start=ix)).unwrap()
+      let eol_len = scan_eol(input.exact_view(start=ix)).unwrap()
 
-      let end_ix = ix + eol_bytes
+      let end_ix = ix + eol_len
       let trailing_backslashes = scan_rev_while(
-        bytes.exact_view(start=0, end=ix),
-        b => b == b'\\',
+        input.exact_view(start=0, end=ix),
+        b => b == '\\',
       )
-      if trailing_backslashes % 2 == 1 && end_ix < bytes_len {
+      if trailing_backslashes % 2 == 1 && end_ix < limit {
         i -= 1
         self.tree.append_text(state.begin_text, i)
-        return (
-          ParseLineAction::BreakWith(
-            end_ix,
-            Some(Item::{ start: i, end: end_ix, body: HardBreak(true), }),
-          ),
-          state,
+        return BreakWith(
+          end_ix,
+          Some(Item::{ start: i, end: end_ix, body: HardBreak(true), }),
         )
       }
 
       let is_scan = is_scan_mode(mode)
       if is_scan && state.pipes > 0 {
         // check if we may be parsing a table
-        let next_line_ix = ix + eol_bytes
-        let line_start = LineStart::new(bytes.exact_view(start=next_line_ix))
+        let next_line_ix = ix + eol_len
+        let line_start = LineStart::new(input.exact_view(start=next_line_ix))
         if line_start.scan_containers(self.tree, self.options) ==
           self.tree.spine_len() {
-          let table_head_ix = next_line_ix + line_start.bytes_scanned()
-          let (table_head_bytes, alignment) = scan_table_head(
-            bytes.exact_view(start=table_head_ix),
+          let table_head_ix = next_line_ix + line_start.offset()
+          let (separator_len, alignment) = scan_table_head(
+            input.exact_view(start=table_head_ix),
           )
 
-          if table_head_bytes > 0 {
+          if separator_len > 0 {
             // computing header count from number of pipes
             let header_count = count_header_cols(
-              bytes,
+              input,
               state.pipes,
               start,
               state.last_pipe_ix,
@@ -75,18 +55,10 @@ fn FirstPass::handle_special_byte_inner(
 
             // make sure they match the number of columns
             if alignment.length() == header_count {
-              let alignment_ix = self.allocs.allocate_alignment(alignment)
-              let end_ix = table_head_ix + table_head_bytes
-              return (
-                ParseLineAction::BreakWith(
-                  end_ix,
-                  Some(Item::{
-                    start: i,
-                    end: end_ix,
-                    body: Table(alignment_ix),
-                  }),
-                ),
-                state,
+              let end_ix = table_head_ix + separator_len
+              return BreakWith(
+                end_ix,
+                Some(Item::{ start: i, end: end_ix, body: Table(alignment), }),
               )
             }
           }
@@ -94,38 +66,44 @@ fn FirstPass::handle_special_byte_inner(
       }
 
       let trailing_whitespace = scan_rev_while(
-        bytes.exact_view(start=0, end=ix),
+        input.exact_view(start=0, end=ix),
         c => c.is_ascii_whitespace_no_nl(),
       )
       if trailing_whitespace >= 2 {
         i -= trailing_whitespace
         self.tree.append_text(state.begin_text, i)
-        return (
-          ParseLineAction::BreakWith(
-            end_ix,
-            Some(Item::{ start: i, end: end_ix, body: HardBreak(false), }),
-          ),
-          state,
+        return BreakWith(
+          end_ix,
+          Some(Item::{ start: i, end: end_ix, body: HardBreak(false), }),
         )
       }
 
       self.tree.append_text(state.begin_text, ix - trailing_whitespace)
 
-      (
-        ParseLineAction::BreakWith(
-          end_ix,
-          Some(Item::{ start: i, end: end_ix, body: SoftBreak, }),
-        ),
-        state,
-      )
+      BreakWith(end_ix, Some(Item::{ start: i, end: end_ix, body: SoftBreak, }))
     }
-    b'\\' => {
+    '\\' => {
       let is_escape = ix + 1 < limit &&
-        is_ascii_punctuation(bytes.unsafe_get(ix + 1).to_int())
-      guard is_escape else { return (ParseLineAction::Continue(0), state) }
+        is_ascii_punctuation(input.unsafe_get(ix + 1).to_int())
+      guard is_escape else { return Continue(0) }
       self.tree.append_text(state.begin_text, ix)
-      if bytes.unsafe_get(ix + 1) == b'`' {
-        let count = 1 + scan_ch_repeat(bytes.exact_view(start=ix + 2), b'`')
+      let escaped = input.unsafe_get(ix + 1)
+      if self.options.contains(enable_math(Bracket)) {
+        let delimiter : ItemBody? = match escaped {
+          '(' => Some(MaybeBracketMathOpen(Round))
+          ')' => Some(MaybeBracketMathClose(Round))
+          '[' => Some(MaybeBracketMathOpen(Square))
+          ']' => Some(MaybeBracketMathClose(Square))
+          _ => None
+        }
+        if delimiter is Some(body) {
+          ignore(self.tree.append(Item::{ start: ix, end: ix + 2, body, }))
+          state.begin_text = ix + 2
+          return Continue(1)
+        }
+      }
+      if escaped == '`' {
+        let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 2), '`')
         ignore(
           self.tree.append(Item::{
             start: ix + 1,
@@ -134,47 +112,67 @@ fn FirstPass::handle_special_byte_inner(
           }),
         )
         state.begin_text = ix + 1 + count
-        (ParseLineAction::Continue(count), state)
+        Continue(count)
       } else {
         let in_table = is_active_mode(mode)
-        if bytes.unsafe_get(ix + 1) == b'|' && in_table {
+        if escaped == '|' && in_table {
           // backslash escaped pipes in tables aren't "real" backslash escapes
           state.begin_text = ix + 1
-          (ParseLineAction::Continue(1), state)
+          Continue(1)
         } else {
           let is_double_escape = ix + 2 < limit &&
-            bytes.unsafe_get(ix + 1) == b'\\' &&
-            bytes.unsafe_get(ix + 2) == b'|' &&
+            escaped == '\\' &&
+            input.unsafe_get(ix + 2) == '|' &&
             in_table
           if is_double_escape {
             // To parse `\\|`, discard the backslashes and parse the `|` that follows it.
             state.begin_text = ix + 2
-            (ParseLineAction::Continue(2), state)
+            Continue(2)
           } else {
             state.begin_text = ix + 1
-            (ParseLineAction::Continue(1), state)
+            Continue(1)
           }
         }
       }
     }
-    b'*' | b'_' | b'~' => {
-      let count = 1 + scan_ch_repeat(bytes.exact_view(start=ix + 1), byte)
-      if byte != b'~' || count <= 2 {
+    '*' | '_' => {
+      let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), unit)
+      self.tree.append_text(state.begin_text, ix)
+      ignore(
+        self.tree.append({
+          start: ix,
+          end: ix + count,
+          body: MaybeEmphasis(
+            if unit == '*' {
+              Asterisk
+            } else {
+              Underscore
+            },
+            count,
+          ),
+        }),
+      )
+      state.begin_text = ix + count
+      Continue(count - 1)
+    }
+    '~' => {
+      let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), unit)
+      if count <= 2 {
         self.tree.append_text(state.begin_text, ix)
         for k in 0..<count {
           ignore(
             self.tree.append(Item::{
               start: ix + k,
               end: ix + k + 1,
-              body: MaybeEmphasis(count - k),
+              body: MaybeStrikethrough(count - k),
             }),
           )
         }
         state.begin_text = ix + count
       }
-      (ParseLineAction::Continue(count - 1), state)
+      Continue(count - 1)
     }
-    b'$' => {
+    '$' => {
       // 0xFF represents the root brace context
       let brace_context = if self.brace_context_stack.length() >
         MATH_BRACE_CONTEXT_MAX_NESTING {
@@ -197,9 +195,9 @@ fn FirstPass::handle_special_byte_inner(
         }),
       )
       state.begin_text = ix + 1
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'{' => {
+    '{' => {
       if self.brace_context_stack.length() == MATH_BRACE_CONTEXT_MAX_NESTING {
         self.brace_context_stack.push(self.brace_context_next & 0xff)
         self.brace_context_next = MATH_BRACE_CONTEXT_MAX_NESTING
@@ -213,9 +211,9 @@ fn FirstPass::handle_special_byte_inner(
         self.brace_context_stack.push(self.brace_context_next & 0xff)
         self.brace_context_next += 1
       }
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'}' => {
+    '}' => {
       if self.brace_context_stack.length() == 1 {
         // Unbalanced Braces
         self.brace_context_stack[0] = (self.brace_context_stack[0] - 1) & 0xff
@@ -229,11 +227,11 @@ fn FirstPass::handle_special_byte_inner(
       } else {
         ignore(self.brace_context_stack.pop())
       }
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'`' => {
+    '`' => {
       self.tree.append_text(state.begin_text, ix)
-      let count = 1 + scan_ch_repeat(bytes.exact_view(start=ix + 1), b'`')
+      let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), '`')
       ignore(
         self.tree.append(Item::{
           start: ix,
@@ -242,38 +240,38 @@ fn FirstPass::handle_special_byte_inner(
         }),
       )
       state.begin_text = ix + count
-      (ParseLineAction::Continue(count - 1), state)
+      Continue(count - 1)
     }
-    b'<' => {
-      let not_backslash = limit <= ix + 1 || bytes.unsafe_get(ix + 1) != b'\\'
-      guard not_backslash else { return (ParseLineAction::Continue(0), state) }
+    '<' => {
+      let not_backslash = limit <= ix + 1 || input.unsafe_get(ix + 1) != '\\'
+      guard not_backslash else { return Continue(0) }
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append(Item::{ start: ix, end: ix + 1, body: MaybeHtml, }),
       )
       state.begin_text = ix + 1
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'!' => {
-      guard ix + 1 < limit && bytes.unsafe_get(ix + 1) == b'[' else {
-        return (ParseLineAction::Continue(0), state)
+    '!' => {
+      guard ix + 1 < limit && input.unsafe_get(ix + 1) == '[' else {
+        return Continue(0)
       }
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append(Item::{ start: ix, end: ix + 2, body: MaybeImage, }),
       )
       state.begin_text = ix + 2
-      (ParseLineAction::Continue(1), state)
+      Continue(1)
     }
-    b'[' => {
+    '[' => {
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append(Item::{ start: ix, end: ix + 1, body: MaybeLinkOpen, }),
       )
       state.begin_text = ix + 1
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b']' => {
+    ']' => {
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append(Item::{
@@ -283,26 +281,26 @@ fn FirstPass::handle_special_byte_inner(
         }),
       )
       state.begin_text = ix + 1
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'|' =>
-      if ix != 0 && bytes.unsafe_get(ix - 1) == b'\\' {
-        (ParseLineAction::Continue(0), state)
+    '|' =>
+      if ix != 0 && input.unsafe_get(ix - 1) == '\\' {
+        Continue(0)
       } else {
         let in_table = is_active_mode(mode)
         if in_table {
-          (ParseLineAction::BreakWith(ix, None), state)
+          BreakWith(ix, None)
         } else {
           state.last_pipe_ix = ix
           state.pipes += 1
-          (ParseLineAction::Continue(0), state)
+          Continue(0)
         }
       }
-    b'.' => {
+    '.' => {
       let is_ellipsis = ix + 2 < limit &&
-        bytes.unsafe_get(ix + 1) == b'.' &&
-        bytes.unsafe_get(ix + 2) == b'.'
-      guard is_ellipsis else { return (ParseLineAction::Continue(0), state) }
+        input.unsafe_get(ix + 1) == '.' &&
+        input.unsafe_get(ix + 2) == '.'
+      guard is_ellipsis else { return Continue(0) }
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append(Item::{
@@ -312,12 +310,12 @@ fn FirstPass::handle_special_byte_inner(
         }),
       )
       state.begin_text = ix + 3
-      (ParseLineAction::Continue(2), state)
+      Continue(2)
     }
-    b'-' => {
-      let count = 1 + scan_ch_repeat(bytes.exact_view(start=ix + 1), b'-')
+    '-' => {
+      let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), '-')
       if count == 1 {
-        (ParseLineAction::Continue(0), state)
+        Continue(0)
       } else {
         let itembody = if count == 2 {
           SynthesizeChar('–')
@@ -330,7 +328,6 @@ fn FirstPass::handle_special_byte_inner(
             1 => (count / 3 - 1, 2)
             _ => (count / 3, 1)
           }
-          // – and — are 3 bytes each in utf8
           let buf = StringBuilder()
           for _ in 0..<ems {
             buf.write_char('—')
@@ -338,7 +335,7 @@ fn FirstPass::handle_special_byte_inner(
           for _ in 0..<ens {
             buf.write_char('–')
           }
-          SynthesizeText(self.allocs.allocate_cow(buf.to_string()))
+          SynthesizeText(buf.to_string())
         }
 
         self.tree.append_text(state.begin_text, ix)
@@ -346,11 +343,11 @@ fn FirstPass::handle_special_byte_inner(
           self.tree.append(Item::{ start: ix, end: ix + count, body: itembody, }),
         )
         state.begin_text = ix + count
-        (ParseLineAction::Continue(count - 1), state)
+        Continue(count - 1)
       }
     }
-    b'\'' | b'"' => {
-      let can_open = delim_run_can_open(self.text, ix, mode)
+    '\'' | '"' => {
+      let can_open = delim_run_can_open(self.text, start, ix, mode)
       let can_close = delim_run_can_close(self.text, start, ix, mode)
 
       self.tree.append_text(state.begin_text, ix)
@@ -358,26 +355,13 @@ fn FirstPass::handle_special_byte_inner(
         self.tree.append(Item::{
           start: ix,
           end: ix + 1,
-          body: MaybeSmartQuote(byte, can_open, can_close),
+          body: MaybeSmartQuote(unit, can_open, can_close),
         }),
       )
       state.begin_text = ix + 1
 
-      (ParseLineAction::Continue(0), state)
+      Continue(0)
     }
-    b'\x00' => {
-      // U+0000 must be replaced with U+FFFD
-      self.tree.append_text(state.begin_text, ix)
-      ignore(
-        self.tree.append(Item::{
-          start: ix,
-          end: ix + 1,
-          body: SynthesizeChar('\u{fffd}'),
-        }),
-      )
-      state.begin_text = ix + 1
-      (ParseLineAction::Continue(0), state)
-    }
-    _ => (ParseLineAction::Continue(0), state)
+    _ => Continue(0)
   }
 }

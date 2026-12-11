@@ -1,8 +1,3 @@
-// A vec-based container for a tree structure.
-//
-// `TreeIndex` values start at 1; index 0 is a dummy node so that `Array`'s
-// default `get` behavior works without subtracting one everywhere.
-
 ///|
 /// A node in the tree.
 priv struct Node[T] {
@@ -20,13 +15,15 @@ struct Tree[T] {
 }
 
 ///|
-fn[T : Default] tree_with_capacity(_cap : Int32) -> Tree[T] {
-  let nodes : Array[Node[T]] = Array::make(1, {
-    child: None,
-    next: None,
-    item: T::default(),
-  })
-  { nodes, spine: [], cur: None, }
+fn[T] Tree::new() -> Tree[T] {
+  { nodes: [], spine: [], cur: None, }
+}
+
+///|
+fn[T] Tree::release_nodes(self : Tree[T]) -> Unit {
+  self.nodes.clear()
+  // clear() leaves references in the unused capacity.
+  self.nodes.shrink_to_fit()
 }
 
 ///|
@@ -79,10 +76,9 @@ fn[T] Tree::pop(self : Tree[T]) -> Int32? {
 fn[T] Tree::remove_node(self : Tree[T]) -> Int32? {
   let ix = self.spine.pop()
   self.cur = ix
-  guard ix is Some(i) else { return ix }
-  if self.nodes.length() > 0 {
+  if ix is Some(parent) {
     ignore(self.nodes.pop())
-    self.nodes[i].child = None
+    self.nodes[parent].child = None
   }
   ix
 }
@@ -96,14 +92,7 @@ fn[T] Tree::peek_up(self : Tree[T]) -> Int32? {
 ///|
 /// Look at grandparent node.
 fn[T] Tree::peek_grandparent(self : Tree[T]) -> Int32? {
-  guard self.spine.length() >= 2 else { None }
-  Some(self.spine[self.spine.length() - 2])
-}
-
-///|
-/// Returns true when there are no nodes other than the root node in the tree.
-fn[T] Tree::is_empty(self : Tree[T]) -> Bool {
-  self.nodes.length() <= 1
+  self.spine.get(self.spine.length() - 2)
 }
 
 ///|
@@ -115,14 +104,8 @@ fn[T] Tree::spine_len(self : Tree[T]) -> Int32 {
 ///|
 /// Resets the focus to the first node added to the tree, if it exists.
 fn[T] Tree::reset(self : Tree[T]) -> Unit {
-  self.cur = if self.is_empty() { None } else { Some(1) }
+  self.cur = if self.nodes.is_empty() { None } else { Some(0) }
   self.spine.clear()
-}
-
-///|
-/// Iterates the spine from a root node up to, but not including, the current node.
-fn[T] Tree::walk_spine(self : Tree[T]) -> Array[Int32] {
-  self.spine.copy()
 }
 
 ///|
@@ -164,9 +147,7 @@ fn Tree::append_text(self : Tree[Item], start : Int32, end : Int32) -> Unit {
 ///|
 /// Returns true if the current node is inside a table.
 fn Tree::is_in_table(self : Tree[Item]) -> Bool {
-  let spine = self.spine.copy()
-  for idx in 0..<spine.length() {
-    let ix = spine[spine.length() - 1 - idx]
+  for ix in self.spine.rev_iter() {
     let item = self.nodes[ix].item
     if item.body is Table(_) {
       return true

@@ -2,15 +2,15 @@
 //! spans, and reference lookup.
 
 ///|
-/// Returns next byte index, url and title.
+/// Returns next UTF-16 offset, url and title.
 fn Parser::scan_inline_link(
   self : Parser,
-  underlying : BytesView,
+  underlying : StringView,
   ix : Int32,
   node : Int32?,
 ) -> (Int32, String, String)? {
   let mut ix = ix
-  guard underlying.length() > ix && underlying.unsafe_get(ix) == b'(' else {
+  guard underlying.length() > ix && underlying.unsafe_get(ix) == '(' else {
     return None
   }
   ix += 1
@@ -25,22 +25,15 @@ fn Parser::scan_inline_link(
   let dest = unescape(self.text, dest_start, dest_end, self.tree.is_in_table())
   ix += dest_length
 
-  let title_sep = self.scan_separator(underlying, ix)
-  ix += title_sep
-
-  // scan title
-  let title = {
-    guard self.scan_link_title(underlying, ix, node) is Some((bytes_scanned, t)) else {
-      ""
-    }
-    guard title_sep != 0 else { return None }
-    ix += bytes_scanned
-    t
-  }
-
-  // scan any remaining whitespace
   ix += self.scan_separator(underlying, ix)
-  guard underlying.length() > ix && underlying.unsafe_get(ix) == b')' else {
+  let title = if self.scan_link_title(underlying, ix, node) is Some((n, title)) {
+    ix += n
+    ix += self.scan_separator(underlying, ix)
+    title
+  } else {
+    ""
+  }
+  guard underlying.length() > ix && underlying.unsafe_get(ix) == ')' else {
     return None
   }
   ix += 1
@@ -51,7 +44,7 @@ fn Parser::scan_inline_link(
 /// Scans whitespace (including a possible line break + container prefixes).
 fn Parser::scan_separator(
   self : Parser,
-  underlying : BytesView,
+  underlying : StringView,
   ix0 : Int32,
 ) -> Int32 {
   let start = ix0
@@ -73,73 +66,57 @@ fn Parser::scan_separator(
   i - start
 }
 
-// returns (bytes scanned, title cow)
-
 ///|
 fn Parser::scan_link_title(
   self : Parser,
-  text : BytesView,
+  text : StringView,
   start_ix : Int32,
   node : Int32?,
 ) -> (Int32, String)? {
-  let bytes = text
-  guard bytes.length() > start_ix else { return None }
-  let open = bytes.unsafe_get(start_ix)
-  guard open == b'\'' || open == b'"' || open == b'(' else { return None }
-  let close = if open == b'(' { b')' } else { open }
+  guard text.length() > start_ix else { return None }
+  let open = text.unsafe_get(start_ix)
+  guard open == '\'' || open == '"' || open == '(' else { return None }
+  let close : UInt16 = if open == '(' { ')' } else { open }
 
   let title = StringBuilder()
   let mut mark = start_ix + 1
   let mut i = start_ix + 1
 
-  while i < bytes.length() {
-    let c = bytes.unsafe_get(i)
+  while i < text.length() {
+    let c = text.unsafe_get(i)
 
     if c == close {
-      let cow = if mark == 1 {
-        replace_nuls(@utf8.decode_lossy(text.exact_view(start=mark, end=i)))
-      } else {
-        title.write_stringview(
-          @utf8.decode_lossy(text.exact_view(start=mark, end=i)).exact_view(),
-        )
-        replace_nuls(title.to_string())
-      }
-      return Some((i - start_ix + 1, cow))
+      write_range(title, text, mark, i)
+      return Some((i - start_ix + 1, title.to_string()))
     }
     guard c != open else { return None }
 
-    if c == b'\n' || c == b'\r' {
+    if c == '\n' || c == '\r' {
       if scan_nodes_to_ix(self.tree, node, i + 1) is Some(node_ix) &&
         self.tree.nodes[node_ix].item.start > i {
-        title.write_stringview(
-          @utf8.decode_lossy(text.exact_view(start=mark, end=i)).exact_view(),
-        )
-        title.write_string("\n")
+        write_range(title, text, mark, i)
+        title.write_char('\n')
         i = self.tree.nodes[node_ix].item.start
         mark = i
         continue
       }
     }
     let is_table_pipe_escape = self.tree.is_in_table() &&
-      c == b'\\' &&
-      i + 2 < bytes.length() &&
-      bytes.unsafe_get(i + 1) == b'\\' &&
-      bytes.unsafe_get(i + 2) == b'|'
+      c == '\\' &&
+      i + 2 < text.length() &&
+      text.unsafe_get(i + 1) == '\\' &&
+      text.unsafe_get(i + 2) == '|'
     if is_table_pipe_escape {
       // this runs if there are an even number of pipes in a table
-      title.write_stringview(
-        @utf8.decode_lossy(text.exact_view(start=mark, end=i)).exact_view(),
-      )
+      write_range(title, text, mark, i)
       i += 2
       mark = i
     }
-    let is_backslash_escape = c == b'\\' &&
-      i + 1 < bytes.length() &&
-      is_ascii_punctuation(bytes.unsafe_get(i + 1).to_int())
+    let is_backslash_escape = c == '\\' &&
+      i + 1 < text.length() &&
+      is_ascii_punctuation(text.unsafe_get(i + 1).to_int())
     if is_backslash_escape {
-      title.write_stringview(
-        @utf8.decode_lossy(text.exact_view(start=mark, end=i)).exact_view(),
-      )
+      write_range(title, text, mark, i)
       i += 1
       mark = i
     }
@@ -164,55 +141,56 @@ fn Parser::make_math_span(self : Parser, open : Int32, close : Int32) -> Unit {
     // This unwrap() can't panic, because if the next variable were None, end_is_display would be None
     let next = self.tree.nodes[close].next.unwrap()
     close = next
-    self.tree.nodes[open].next = Some(close)
     self.tree.nodes[open].item.end += 1
     self.tree.nodes[close].item.start -= 1
-  } else {
-    if self.tree.nodes[open].item.end == self.tree.nodes[close].item.start {
-      // inline math spans cannot be empty
-      self.tree.nodes[open].item.body = Text
-      return
-    }
-    self.tree.nodes[open].next = Some(close)
+  } else if self.tree.nodes[open].item.end == self.tree.nodes[close].item.start {
+    // inline math spans cannot be empty
+    self.tree.nodes[open].item.body = Text
+    return
   }
+  self.finish_math_span(open, close, is_display)
+}
+
+///|
+fn Parser::finish_math_span(
+  self : Parser,
+  open : Int32,
+  close : Int32,
+  is_display : Bool,
+) -> Unit {
   let span_start = self.tree.nodes[open].item.end
   let span_end = self.tree.nodes[close].item.start
 
   let spanned_text = self.text.exact_view(start=span_start, end=span_end)
-  let spanned_bytes = spanned_text
   let buf2 : StringBuilder = StringBuilder()
   let mut has_buf = false
 
   let mut start_ix = 0
   let mut ix = 0
-  while ix < spanned_bytes.length() {
-    let c = spanned_bytes.unsafe_get(ix)
-    if c == b'\r' || c == b'\n' {
+  while ix < spanned_text.length() {
+    let c = spanned_text.unsafe_get(ix)
+    if c == '\r' || c == '\n' {
       ix += 1
       if !has_buf {
         has_buf = true
       }
-      buf2.write_stringview(
-        @utf8.decode_lossy(spanned_text.exact_view(start=start_ix, end=ix)).exact_view(),
-      )
+      buf2.write_stringview(spanned_text.exact_view(start=start_ix, end=ix))
       ix += skip_container_prefixes(
         self.tree,
-        spanned_bytes.exact_view(start=ix),
+        spanned_text.exact_view(start=ix),
         self.options,
       )
       start_ix = ix
     } else {
-      let is_escaped_pipe = c == b'\\' &&
-        spanned_bytes.length() > ix + 1 &&
-        spanned_bytes.unsafe_get(ix + 1) == b'|' &&
+      let is_escaped_pipe = c == '\\' &&
+        spanned_text.length() > ix + 1 &&
+        spanned_text.unsafe_get(ix + 1) == '|' &&
         self.tree.is_in_table()
       if is_escaped_pipe {
         if !has_buf {
           has_buf = true
         }
-        buf2.write_stringview(
-          @utf8.decode_lossy(spanned_text.exact_view(start=start_ix, end=ix)).exact_view(),
-        )
+        buf2.write_stringview(spanned_text.exact_view(start=start_ix, end=ix))
         buf2.write_string("|")
         ix += 2
         start_ix = ix
@@ -222,25 +200,14 @@ fn Parser::make_math_span(self : Parser, open : Int32, close : Int32) -> Unit {
     }
   }
 
-  let cow = if has_buf {
-    buf2.write_stringview(
-      @utf8.decode_lossy(
-        spanned_text.exact_view(start=start_ix, end=spanned_bytes.length()),
-      ).exact_view(),
-    )
-    replace_nuls(buf2.to_string())
+  let formula = if has_buf {
+    buf2.write_stringview(spanned_text.exact_view(start=start_ix))
+    buf2.to_string()
   } else {
-    replace_nuls(
-      @utf8.decode_lossy(
-        spanned_text.exact_view(start=0, end=spanned_bytes.length()),
-      ),
-    )
+    spanned_text.to_owned()
   }
 
-  self.tree.nodes[open].item.body = Math(
-    self.allocs.allocate_cow(cow),
-    is_display,
-  )
+  self.tree.nodes[open].item.body = Math(formula, is_display)
   self.tree.nodes[open].item.end = self.tree.nodes[close].item.end
   self.tree.nodes[open].next = self.tree.nodes[close].next
 }
@@ -259,38 +226,33 @@ fn Parser::make_code_span(
   let mut has_buf = false
 
   let spanned_text = self.text.exact_view(start=span_start, end=span_end)
-  let spanned_bytes = spanned_text
   let mut start_ix = 0
   let mut ix = 0
-  while ix < spanned_bytes.length() {
-    let c = spanned_bytes.unsafe_get(ix)
-    if c == b'\r' || c == b'\n' {
+  while ix < spanned_text.length() {
+    let c = spanned_text.unsafe_get(ix)
+    if c == '\r' || c == '\n' {
       if !has_buf {
         has_buf = true
       }
-      buf.write_stringview(
-        @utf8.decode_lossy(spanned_text.exact_view(start=start_ix, end=ix)).exact_view(),
-      )
+      buf.write_stringview(spanned_text.exact_view(start=start_ix, end=ix))
       buf.write_string(" ")
       ix += 1
       ix += skip_container_prefixes(
         self.tree,
-        spanned_bytes.exact_view(start=ix),
+        spanned_text.exact_view(start=ix),
         self.options,
       )
       start_ix = ix
     } else {
-      let is_escaped_pipe = c == b'\\' &&
-        spanned_bytes.length() > ix + 1 &&
-        spanned_bytes.unsafe_get(ix + 1) == b'|' &&
+      let is_escaped_pipe = c == '\\' &&
+        spanned_text.length() > ix + 1 &&
+        spanned_text.unsafe_get(ix + 1) == '|' &&
         self.tree.is_in_table()
       if is_escaped_pipe {
         if !has_buf {
           has_buf = true
         }
-        buf.write_stringview(
-          @utf8.decode_lossy(spanned_text.exact_view(start=start_ix, end=ix)).exact_view(),
-        )
+        buf.write_stringview(spanned_text.exact_view(start=start_ix, end=ix))
         buf.write_string("|")
         ix += 2
         start_ix = ix
@@ -300,91 +262,56 @@ fn Parser::make_code_span(
     }
   }
 
-  let (opening, closing, all_spaces) = {
-    let s = if has_buf {
-      buf.write_stringview(
-        @utf8.decode_lossy(
-          spanned_text.exact_view(start=start_ix, end=spanned_bytes.length()),
-        ).exact_view(),
-      )
-      buf.to_string()
-    } else {
-      @utf8.decode_lossy(
-        spanned_text.exact_view(start=0, end=spanned_bytes.length()),
-      )
-    }
-    let sb = @utf8.encode(s)
-    (
-      sb.length() > 0 && sb.unsafe_get(0) == b' ',
-      sb.length() > 0 && sb.unsafe_get(sb.length() - 1) == b' ',
-      s.split(" ").all(v => v.is_empty()),
-    )
-  }
-
-  let cow = if !all_spaces && opening && closing {
-    let sb = @utf8.encode(buf.to_string())
-    if has_buf {
-      let inner = if sb.length() > 0 {
-        @utf8.decode_lossy(sb.exact_view(start=1, end=sb.length() - 1))
-      } else {
-        ""
-      }
-      replace_nuls(inner)
-    } else {
-      let slen = spanned_bytes.length()
-      let inner = if slen > 1 {
-        @utf8.decode_lossy(spanned_text.exact_view(start=1, end=slen - 1))
-      } else {
-        ""
-      }
-      replace_nuls(inner)
-    }
-  } else if has_buf {
-    replace_nuls(buf.to_string())
+  let content = if has_buf {
+    buf.write_stringview(spanned_text.exact_view(start=start_ix))
+    buf.to_string()
   } else {
-    replace_nuls(
-      @utf8.decode_lossy(
-        spanned_text.exact_view(start=0, end=spanned_bytes.length()),
-      ),
-    )
+    spanned_text.to_owned()
+  }
+  let code = if content.has_prefix(" ") &&
+    content.has_suffix(" ") &&
+    !content.trim(chars=" ").is_empty() {
+    content.exact_view(start=1, end=content.length() - 1).to_owned()
+  } else {
+    content
   }
 
   if preceding_backslash {
     self.tree.nodes[open].item.body = Text
     self.tree.nodes[open].item.end = self.tree.nodes[open].item.start + 1
     self.tree.nodes[open].next = Some(close)
-    self.tree.nodes[close].item.body = Code(self.allocs.allocate_cow(cow))
+    self.tree.nodes[close].item.body = Code(code)
     self.tree.nodes[close].item.start = self.tree.nodes[open].item.start + 1
   } else {
-    self.tree.nodes[open].item.body = Code(self.allocs.allocate_cow(cow))
+    self.tree.nodes[open].item.body = Code(code)
     self.tree.nodes[open].item.end = self.tree.nodes[close].item.end
     self.tree.nodes[open].next = self.tree.nodes[close].next
   }
 }
 
 ///|
-/// On success, returns a buffer containing the inline html and byte offset.
+/// An empty span tells the caller to reuse the original source range.
 fn Parser::scan_inline_html(
   self : Parser,
-  bytes : BytesView,
+  text : StringView,
   ix : Int32,
-) -> (Array[Byte], Int32)? {
-  guard bytes.length() > ix else { return None }
-  let c = bytes.unsafe_get(ix)
-  if c == b'!' {
-    scan_inline_html_comment(bytes, ix + 1, self.html_scan_guard).map(n => {
-      ([], n)
+) -> (String, Int32)? {
+  guard text.length() > ix else { return None }
+  let c = text.unsafe_get(ix)
+  if c == '!' {
+    scan_inline_html_comment(text, ix + 1, self.html_scan_guard).map(n => {
+      ("", n)
     })
-  } else if c == b'?' {
-    scan_inline_html_processing(bytes, ix + 1, self.html_scan_guard).map(n => {
-      ([], n)
+  } else if c == '?' {
+    scan_inline_html_processing(text, ix + 1, self.html_scan_guard).map(n => {
+      ("", n)
     })
   } else {
     scan_html_block_inner(
       // Subtract 1 to include the < character
-      bytes.exact_view(start=ix - 1),
-      Some((bytes : BytesView) => {
-        skip_container_prefixes(self.tree, bytes, self.options)
+      text.exact_view(start=ix - 1),
+      Some((text : StringView) => {
+        skip_container_prefixes(self.tree, text, self.options)
       }),
     ).map(result => {
       let (span, i) = result
@@ -400,30 +327,23 @@ fn Parser::disable_all_links(self : Parser) -> Unit {
 }
 
 ///|
-/// Use a link label to fetch a type, url, and title.
-fn Parser::fetch_link_type_url_title(
+fn Parser::resolve_reference(
   self : Parser,
-  link_label : String,
-  _span : (Int32, Int32),
+  id : String,
   link_type : LinkType,
-) -> (LinkType, String, String)? {
-  guard self.link_ref_expansion_limit != 0 else { return None }
-
-  let found = self.allocs.refdefs
-    .get(link_label)
-    .map(matching_def => {
-      (link_type, matching_def.dest, matching_def.title.unwrap_or(""))
-    })
-
-  guard found is Some(found) else { return None }
-  let (link_type, url, title) = found
+) -> LinkData? {
+  guard self.link_ref_expansion_limit != 0 &&
+    self.allocs.refdefs.get(id) is Some(def) else {
+    return None
+  }
+  let { dest: url, title, } = def
 
   // Limit expansion from link references.
   self.link_ref_expansion_limit = (0).max(
-    self.link_ref_expansion_limit - (url.length() + title.length()),
+    self.link_ref_expansion_limit - url.length() - title.length(),
   )
 
-  Some((link_type, url, title))
+  Some({ link_type, dest_url: url, title, id, })
 }
 
 ///|
@@ -431,19 +351,19 @@ fn Parser::fetch_link_type_url_title(
 /// index into the source.
 fn skip_container_prefixes(
   tree : Tree[Item],
-  bytes : BytesView,
+  text : StringView,
   options : Options,
 ) -> Int32 {
-  let line_start = LineStart::new(bytes)
+  let line_start = LineStart::new(text)
   ignore(line_start.scan_containers(tree, options))
-  line_start.bytes_scanned()
+  line_start.offset()
 }
 
 ///|
 /// Handles a wikilink.
 fn Parser::handle_wikilink(
   self : Parser,
-  block_text : BytesView,
+  block_text : StringView,
   cur_ix : Int32,
   prev : Int32?,
 ) -> Int32? {
@@ -462,9 +382,9 @@ fn Parser::handle_wikilink(
   let wikilink = match
     scan_wikilink_pipe(block_text, start_ix, end_ix - start_ix) {
     Some((rest, pipe_pos)) => {
-      let wikitext = @utf8.decode_lossy(
-        block_text.exact_view(start=start_ix, end=pipe_pos),
-      )
+      let wikitext = block_text
+        .exact_view(start=start_ix, end=pipe_pos)
+        .to_owned()
       // bail early if the wikiname would be empty
       guard !wikitext.is_empty() else { return None }
       // [[WikiName|rest]]
@@ -485,9 +405,9 @@ fn Parser::handle_wikilink(
       }
     }
     None => {
-      let wikitext = @utf8.decode_lossy(
-        block_text.exact_view(start=start_ix, end=end_ix),
-      )
+      let wikitext = block_text
+        .exact_view(start=start_ix, end=end_ix)
+        .to_owned()
       // bail early if the wikiname would be empty
       guard !wikitext.is_empty() else { return None }
       let body_node = self.tree.create_node(Item::{
@@ -495,29 +415,24 @@ fn Parser::handle_wikilink(
         end: end_ix,
         body: Text,
       })
-      if wikitext.contains("\u0000") {
-        self.tree.nodes[body_node].item.body = SynthesizeText(
-          self.allocs.allocate_cow(replace_nuls(wikitext)),
-        )
-      }
       Some((false, body_node, wikitext))
     }
   }
 
   if wikilink is Some((has_pothole, body_node, wikiname)) {
-    let link_ix = self.allocs.allocate_link(
-      WikiLink(has_pothole),
-      replace_nuls(wikiname),
-      "",
-      "",
-    )
+    let link : LinkData = {
+      link_type: WikiLink(has_pothole),
+      dest_url: wikiname,
+      title: "",
+      id: "",
+    }
     if prev is Some(prev_ix) {
       self.tree.nodes[prev_ix].next = None
     }
     self.tree.nodes[tos.node].item.body = if tos.ty is Image {
-      Image(link_ix)
+      Image(link)
     } else {
-      Link(link_ix)
+      Link(link)
     }
     self.tree.nodes[tos.node].child = Some(body_node)
     self.tree.nodes[tos.node].next = self.tree.nodes[next_ix].next

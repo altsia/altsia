@@ -10,11 +10,12 @@ const LINK_MAX_NESTED_PARENS : Int32 = 32
 ///|
 /// Markdown event and source range iterator.
 pub struct Parser {
-  text : Bytes
+  text : StringView
   options : Options
   tree : Tree[Item]
   allocs : Allocations
   html_scan_guard : HtmlScanGuard
+  mut failed : Bool
   // https://github.com/pulldown-cmark/pulldown-cmark/issues/844
   mut link_ref_expansion_limit : Int32
   // used by inline passes
@@ -30,8 +31,7 @@ pub fn parse(
   source : String,
   options : Options,
 ) -> Array[Event] raise SyntaxError {
-  let text = @utf8.encode(source)
-  let parser = new_parser(text, options)
+  let parser = new_parser(source, options)
   let events : Array[Event] = []
   while true {
     guard parser.next_event() is Some(event) else { break }
@@ -42,7 +42,9 @@ pub fn parse(
 
 ///|
 /// Creates a new event parser for a markdown string with given options.
-pub fn new_parser(text : Bytes, options : Options) -> Parser {
+pub fn new_parser(source : String, options : Options) -> Parser {
+  let text = source[:]
+  let options : Options = { flags: options.flags, }
   let (tree, allocs) = run_first_pass(text, options)
   tree.reset()
   Parser::{
@@ -51,13 +53,13 @@ pub fn new_parser(text : Bytes, options : Options) -> Parser {
     tree,
     allocs,
     html_scan_guard: html_scan_guard_default(),
-    // always allow 100KiB
+    failed: false,
     link_ref_expansion_limit: text.length().max(100_000),
-    inline_stack: inline_stack_new(),
-    link_stack: link_stack_new(),
-    wikilink_stack: link_stack_new(),
-    code_delims: code_delims_new(),
-    math_delims: math_delims_new(),
+    inline_stack: [],
+    link_stack: LinkStack::new(),
+    wikilink_stack: LinkStack::new(),
+    code_delims: CodeDelims::new(),
+    math_delims: MathDelims::new(),
   }
 }
 
@@ -68,46 +70,50 @@ pub fn Parser::next_event(self : Parser) -> Event? raise SyntaxError {
 }
 
 ///|
-/// Returns the next event and its source range (start, end), or `None`.
+/// Returns the next event and its half-open UTF-16 range in the source string.
 pub fn Parser::next_event_range(
   self : Parser,
 ) -> (Event, Int32, Int32)? raise SyntaxError {
-  guard self.tree.cur() is Some(cur_ix) else { return self.pop_event() }
-  let cur_ix = if self.tree.nodes[cur_ix].item.body is TightParagraph {
-    // tight paragraphs emit nothing
-    ignore(self.tree.push())
-    self.tree.cur().unwrap()
-  } else {
-    cur_ix
-  }
-  if item_body_is_maybe_inline(self.tree.nodes[cur_ix].item.body) {
-    self.handle_inline()
-  }
-
-  let node = self.tree.nodes[cur_ix]
-  let item = node.item
-  let event = item_to_event(item, self.text, self.allocs)
-  match event {
-    Start(_) => ignore(self.tree.push())
-    _ => ignore(self.tree.next_sibling(cur_ix))
-  }
-  Some((event, item.start, item.end))
-}
-
-///|
-/// Emits the `End` event of the node being popped, or `None` when the
-/// document is exhausted.
-fn Parser::pop_event(self : Parser) -> (Event, Int32, Int32)? raise SyntaxError {
-  guard self.tree.pop() is Some(ix) else { return None }
-  guard !(self.tree.nodes[ix].item.body is TightParagraph) else {
-    // tight paragraphs emit nothing
+  guard !self.failed else { return None }
+  while true {
+    if self.tree.cur() is Some(ix) {
+      if self.tree.nodes[ix].item.body is TightParagraph {
+        ignore(self.tree.push())
+        continue
+      }
+      if item_body_is_maybe_inline(self.tree.nodes[ix].item.body) {
+        errdefer {
+          self.failed = true
+          self.tree.release_nodes()
+        }
+        self.handle_inline()
+      }
+      let item = self.tree.nodes[ix].item
+      let event = item_to_event(item, self.text)
+      match event {
+        Start(_) => ignore(self.tree.push())
+        _ => {
+          item.body = Consumed
+          ignore(self.tree.next_sibling(ix))
+        }
+      }
+      return Some((event, item.start, item.end))
+    }
+    guard self.tree.pop() is Some(ix) else {
+      self.tree.release_nodes()
+      return None
+    }
     ignore(self.tree.next_sibling(ix))
-    return self.next_event_range()
+    let item = self.tree.nodes[ix].item
+    if item.body is TightParagraph {
+      continue
+    }
+    let tag = body_to_tag_end(item.body)
+    item.body = Consumed
+    return Some((End(tag), item.start, item.end))
+  } nobreak {
+    None
   }
-  let tag_end = body_to_tag_end(self.tree.nodes[ix].item.body)
-  ignore(self.tree.next_sibling(ix))
-  let span = (self.tree.nodes[ix].item.start, self.tree.nodes[ix].item.end)
-  Some((End(tag_end), span.0, span.1))
 }
 
 ///|
@@ -121,10 +127,9 @@ fn body_to_tag_end(body : ItemBody) -> TagEnd {
     Image(_) => TagEnd::Image
     Heading(level, _) => TagEnd::Heading(level)
     FencedCodeBlock(_) => TagEnd::CodeBlock
-    Container(_, kind, _) => TagEnd::ContainerBlock(kind)
     BlockQuote(kind) => TagEnd::BlockQuote(kind)
     HtmlBlock => TagEnd::HtmlBlock
-    List(_, c, _) => TagEnd::List(c == b'.' || c == b')')
+    List(_, c, _) => TagEnd::List(c == '.' || c == ')')
     ListItem(_) => TagEnd::Item
     TableHead => TagEnd::TableHead
     TableCell => TagEnd::TableCell
@@ -140,63 +145,41 @@ fn body_to_tag_end(body : ItemBody) -> TagEnd {
 }
 
 ///|
-fn item_to_event(item : Item, text : Bytes, allocs : Allocations) -> Event {
+fn item_to_event(item : Item, text : StringView) -> Event {
   let tag = match item.body {
-    Text =>
-      return Text(
-        @utf8.decode_lossy(text.exact_view(start=item.start, end=item.end)),
-      )
-    Code(cow_ix) => return Code(allocs.take_cow(cow_ix))
-    SynthesizeText(cow_ix) => return Text(allocs.take_cow(cow_ix))
+    Text => return Text(text[item.start:item.end].to_owned())
+    Code(s) => return Code(s)
+    SynthesizeText(s) => return Text(s)
     SynthesizeChar(c) => return Text(c.to_string())
     HtmlBlock => Tag::HtmlBlock
-    Html =>
-      return Html(
-        replace_nuls(
-          @utf8.decode_lossy(text.exact_view(start=item.start, end=item.end)),
-        ),
-      )
-    InlineHtml =>
-      return InlineHtml(
-        replace_nuls(
-          @utf8.decode_lossy(text.exact_view(start=item.start, end=item.end)),
-        ),
-      )
-    OwnedInlineHtml(cow_ix) => return InlineHtml(allocs.take_cow(cow_ix))
+    Html => return Html(text[item.start:item.end].to_owned())
+    InlineHtml => return InlineHtml(text[item.start:item.end].to_owned())
+    OwnedInlineHtml(s) => return InlineHtml(s)
     SoftBreak => return SoftBreak
     HardBreak(_) => return HardBreak
-    FootnoteReference(cow_ix) =>
-      return FootnoteReference(allocs.take_cow(cow_ix))
+    FootnoteReference(label) => return FootnoteReference(label)
     TaskListMarker(checked) => return TaskListMarker(checked)
     Rule => return Rule
     Paragraph => Tag::Paragraph
     Emphasis => Tag::Emphasis
     Strong => Tag::Strong
     Strikethrough => Tag::Strikethrough
-    Link(link_ix) => {
-      let (link_type, dest_url, title, id) = allocs.take_link(link_ix)
+    Link({ link_type, dest_url, title, id, }) =>
       Tag::Link(link_type~, dest_url~, title~, id~)
-    }
-    Image(link_ix) => {
-      let (link_type, dest_url, title, id) = allocs.take_link(link_ix)
+    Image({ link_type, dest_url, title, id, }) =>
       Tag::Image(link_type~, dest_url~, title~, id~)
-    }
-    Heading(level, Some(heading_ix)) => {
-      let attrs = allocs.heading_at(heading_ix)
+    Heading(level, Some(attrs)) =>
       Tag::Heading(
         level~,
         id=attrs.id,
         classes=attrs.classes,
         attrs=attrs.attrs,
       )
-    }
     Heading(level, None) => Tag::Heading(level~, id=None, classes=[], attrs=[])
-    FencedCodeBlock(cow_ix) => Tag::CodeBlock(allocs.take_cow(cow_ix))
-    Container(_, kind, cow_ix) =>
-      Tag::ContainerBlock(kind, allocs.take_cow(cow_ix))
+    FencedCodeBlock(info) => Tag::CodeBlock(info)
     BlockQuote(kind) => Tag::BlockQuote(kind)
     List(_, c, listitem_start) =>
-      if c == b'.' || c == b')' {
+      if c == '.' || c == ')' {
         Tag::List(Some(listitem_start))
       } else {
         Tag::List(None)
@@ -205,14 +188,11 @@ fn item_to_event(item : Item, text : Bytes, allocs : Allocations) -> Event {
     TableHead => Tag::TableHead
     TableCell => Tag::TableCell
     TableRow => Tag::TableRow
-    Table(alignment_ix) => Tag::Table(allocs.take_alignment(alignment_ix))
-    FootnoteDefinition(cow_ix) =>
-      Tag::FootnoteDefinition(allocs.take_cow(cow_ix))
+    Table(alignment) => Tag::Table(alignment)
+    FootnoteDefinition(label) => Tag::FootnoteDefinition(label)
     MetadataBlock(kind) => Tag::MetadataBlock(kind)
-    Math(cow_ix, is_display) => {
-      let s = allocs.take_cow(cow_ix)
+    Math(s, is_display) =>
       return if is_display { DisplayMath(s) } else { InlineMath(s) }
-    }
     DefinitionList(_) => Tag::DefinitionList
     DefinitionListTitle => Tag::DefinitionListTitle
     DefinitionListDefinition(_) => Tag::DefinitionListDefinition

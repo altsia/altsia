@@ -2,10 +2,10 @@
 /// Analysis of the beginning of a line, including indentation and container
 /// markers.
 priv struct LineStart {
-  mut bytes : BytesView
+  input : StringView
   mut ix : Int32
 
-  // The index in `bytes` after the last tab we scanned; initially zero.
+  // The index in `input` after the last tab we scanned; initially zero.
   mut tab_start : Int32
 
   // In contexts where spaces help to define block structure, tabs
@@ -20,14 +20,14 @@ priv struct LineStart {
 }
 
 ///|
-fn LineStart::new(bytes : BytesView) -> LineStart {
-  { bytes, ix: 0, tab_start: 0, spaces_remaining: 0, min_hrule_offset: 0, }
+fn LineStart::new(input : StringView) -> LineStart {
+  { input, ix: 0, tab_start: 0, spaces_remaining: 0, min_hrule_offset: 0, }
 }
 
 ///|
 fn LineStart::clone(self : LineStart) -> LineStart {
   {
-    bytes: self.bytes,
+    input: self.input,
     ix: self.ix,
     tab_start: self.tab_start,
     spaces_remaining: self.spaces_remaining,
@@ -37,7 +37,6 @@ fn LineStart::clone(self : LineStart) -> LineStart {
 
 ///|
 fn LineStart::restore(self : LineStart, save : LineStart) -> Unit {
-  self.bytes = save.bytes
   self.ix = save.ix
   self.tab_start = save.tab_start
   self.spaces_remaining = save.spaces_remaining
@@ -68,12 +67,12 @@ fn LineStart::scan_space_inner(self : LineStart, n_space : Int32) -> Int32 {
   self.spaces_remaining -= n_from_remaining
   n_space -= n_from_remaining
 
-  while n_space > 0 && self.ix < self.bytes.length() {
-    let b = self.bytes.unsafe_get(self.ix)
-    if b == b' ' {
+  while n_space > 0 && self.ix < self.input.length() {
+    let b = self.input.unsafe_get(self.ix)
+    if b == ' ' {
       self.ix += 1
       n_space -= 1
-    } else if b == b'\t' {
+    } else if b == '\t' {
       let spaces = 4 - (self.ix - self.tab_start) % 4
       self.ix += 1
       self.tab_start = self.ix
@@ -93,9 +92,9 @@ fn LineStart::scan_space_inner(self : LineStart, n_space : Int32) -> Int32 {
 /// Scan all available ASCII whitespace (not including eol).
 fn LineStart::scan_all_space(self : LineStart) -> Unit {
   self.spaces_remaining = 0
-  while self.ix < self.bytes.length() {
-    let b = self.bytes.unsafe_get(self.ix)
-    if b == b' ' || b == b'\t' {
+  while self.ix < self.input.length() {
+    let b = self.input.unsafe_get(self.ix)
+    if b == ' ' || b == '\t' {
       self.ix += 1
     } else {
       break
@@ -106,17 +105,17 @@ fn LineStart::scan_all_space(self : LineStart) -> Unit {
 ///|
 /// Determine whether we're at end of line (includes end of file).
 fn LineStart::is_at_eol(self : LineStart) -> Bool {
-  if self.ix < self.bytes.length() {
-    let c = self.bytes.unsafe_get(self.ix)
-    c == b'\r' || c == b'\n'
+  if self.ix < self.input.length() {
+    let c = self.input.unsafe_get(self.ix)
+    c == '\r' || c == '\n'
   } else {
     true
   }
 }
 
 ///|
-fn LineStart::scan_ch(self : LineStart, c : Byte) -> Bool {
-  if self.ix < self.bytes.length() && self.bytes.unsafe_get(self.ix) == c {
+fn LineStart::scan_ch(self : LineStart, c : UInt16) -> Bool {
+  if self.ix < self.input.length() && self.input.unsafe_get(self.ix) == c {
     self.ix += 1
     true
   } else {
@@ -125,25 +124,22 @@ fn LineStart::scan_ch(self : LineStart, c : Byte) -> Bool {
 }
 
 ///|
-fn LineStart::scan_case_insensitive(self : LineStart, tag : BytesView) -> Bool {
-  guard self.bytes.length() - self.ix >= tag.length() else { return false }
-  let prefix = self.bytes.exact_view(start=self.ix, end=self.ix + tag.length())
-  let ok = eq_ignore_ascii_case(prefix, tag)
-  if ok {
-    self.ix += tag.length()
-  }
-  ok
+fn LineStart::scan_case_insensitive(self : LineStart, tag : StringView) -> Bool {
+  guard matches_ascii_tag(self.input, self.ix, tag) else { return false }
+  self.ix += tag.length()
+  true
 }
 
 ///|
-fn eq_ignore_ascii_case(a : BytesView, b : BytesView) -> Bool {
-  guard a.length() == b.length() else { return false }
-  let mut i = 0
-  while i < a.length() {
-    let x = a.unsafe_get(i).to_int() | 0x20
-    let y = b.unsafe_get(i).to_int() | 0x20
-    guard x == y else { return false }
-    i += 1
+fn matches_ascii_tag(
+  text : StringView,
+  start : Int32,
+  tag : StringView,
+) -> Bool {
+  guard text.length() - start >= tag.length() else { return false }
+  for i in 0..<tag.length() {
+    let c = text.unsafe_get(start + i).to_int() | 0x20
+    guard c == tag.unsafe_get(i).to_int() else { return false }
   }
   true
 }
@@ -151,20 +147,11 @@ fn eq_ignore_ascii_case(a : BytesView, b : BytesView) -> Bool {
 ///|
 fn LineStart::scan_blockquote_tag(self : LineStart) -> BlockQuoteKind? {
   let saved_ix = self.ix
-  guard self.scan_ch(b'[') && self.scan_ch(b'!') else {
-    self.ix = saved_ix
-    return None
-  }
-  let kind = self.scan_blockquote_kind()
-  guard kind is Some(kind) else {
-    self.ix = saved_ix
-    return None
-  }
-  guard self.scan_ch(b']') else {
-    self.ix = saved_ix
-    return None
-  }
-  guard scan_blank_line(self.bytes.exact_view(start=self.ix)) is Some(nl) else {
+  guard self.scan_ch('[') &&
+    self.scan_ch('!') &&
+    self.scan_blockquote_kind() is Some(kind) &&
+    self.scan_ch(']') &&
+    scan_blank_line(self.input.exact_view(start=self.ix)) is Some(nl) else {
     self.ix = saved_ix
     return None
   }
@@ -176,15 +163,15 @@ fn LineStart::scan_blockquote_tag(self : LineStart) -> BlockQuoteKind? {
 /// Scans one of the blockquote tag names; the caller restores `ix` on
 /// failure.
 fn LineStart::scan_blockquote_kind(self : LineStart) -> BlockQuoteKind? {
-  if self.scan_case_insensitive(b"note".exact_view()) {
+  if self.scan_case_insensitive("note".exact_view()) {
     Some(Note)
-  } else if self.scan_case_insensitive(b"tip".exact_view()) {
+  } else if self.scan_case_insensitive("tip".exact_view()) {
     Some(Tip)
-  } else if self.scan_case_insensitive(b"important".exact_view()) {
+  } else if self.scan_case_insensitive("important".exact_view()) {
     Some(Important)
-  } else if self.scan_case_insensitive(b"warning".exact_view()) {
+  } else if self.scan_case_insensitive("warning".exact_view()) {
     Some(Warning)
-  } else if self.scan_case_insensitive(b"caution".exact_view()) {
+  } else if self.scan_case_insensitive("caution".exact_view()) {
     Some(Caution)
   } else {
     None
@@ -193,26 +180,8 @@ fn LineStart::scan_blockquote_kind(self : LineStart) -> BlockQuoteKind? {
 
 ///|
 fn LineStart::scan_blockquote_marker(self : LineStart) -> Bool {
-  if self.scan_ch(b'>') {
+  if self.scan_ch('>') {
     ignore(self.scan_space(1))
-    true
-  } else {
-    false
-  }
-}
-
-///|
-fn LineStart::scan_closing_container_extensions_fence(
-  self : LineStart,
-  length : Int32,
-) -> Bool {
-  let fence_length = scan_while_max(
-    self.bytes.exact_view(start=self.ix),
-    c => c == b':',
-    255,
-  )
-  if fence_length >= length {
-    self.ix = self.ix + fence_length
     true
   } else {
     false
@@ -225,19 +194,15 @@ fn LineStart::scan_definition_list_definition_marker_with_indent(
   self : LineStart,
   indent : Int32,
 ) -> Int32? {
-  let save = self.clone()
-  if self.scan_ch(b':') {
-    let save = self.clone()
-    if self.scan_space(5) {
-      self.restore(save)
-      Some(indent + 1 + self.scan_space_upto(1))
-    } else {
-      self.restore(save)
-      Some(indent + 1 + self.scan_space_upto(5))
-    }
+  guard self.scan_ch(':') else { return None }
+  let after_marker = self.clone()
+  let spaces = self.scan_space_upto(5)
+  if spaces == 5 {
+    self.restore(after_marker)
+    ignore(self.scan_space(1))
+    Some(indent + 2)
   } else {
-    self.restore(save)
-    None
+    Some(indent + 1 + spaces)
   }
 }
 
@@ -246,14 +211,14 @@ fn LineStart::scan_definition_list_definition_marker_with_indent(
 fn LineStart::scan_list_marker_with_indent(
   self : LineStart,
   indent : Int32,
-) -> (Byte, Int64, Int32)? {
+) -> (UInt16, Int64, Int32)? {
   let save = self.clone()
-  if self.ix < self.bytes.length() {
-    let c = self.bytes.unsafe_get(self.ix)
-    if c == b'-' || c == b'+' || c == b'*' {
+  if self.ix < self.input.length() {
+    let c = self.input.unsafe_get(self.ix)
+    if c == '-' || c == '+' || c == '*' {
       if self.ix >= self.min_hrule_offset {
         // there could be an hrule here
-        match scan_hrule(self.bytes.exact_view(start=self.ix)) {
+        match scan_hrule(self.input.exact_view(start=self.ix)) {
           Ok(_) => {
             self.restore(save)
             return None
@@ -265,16 +230,16 @@ fn LineStart::scan_list_marker_with_indent(
       guard !(self.scan_space(1) || self.is_at_eol()) else {
         return self.finish_list_marker(c, 0, indent + 2)
       }
-    } else if c.to_char().is_ascii_digit() {
+    } else if c.is_ascii_digit() {
       let start_ix = self.ix
       let mut ix = self.ix + 1
       let mut val = (c.to_int() - 0x30).to_int64()
-      while ix < self.bytes.length() && ix - start_ix < 10 {
-        let c = self.bytes.unsafe_get(ix)
+      while ix < self.input.length() && ix - start_ix < 10 {
+        let c = self.input.unsafe_get(ix)
         ix += 1
-        if c.to_char().is_ascii_digit() {
+        if c.is_ascii_digit() {
           val = val * 10 + (c.to_int() - 0x30).to_int64()
-        } else if c == b')' || c == b'.' {
+        } else if c == ')' || c == '.' {
           self.ix = ix
           guard !(self.scan_space(1) || self.is_at_eol()) else {
             return self.finish_list_marker(c, val, indent + 1 + ix - start_ix)
@@ -293,15 +258,15 @@ fn LineStart::scan_list_marker_with_indent(
 ///|
 fn LineStart::finish_list_marker(
   self : LineStart,
-  c : Byte,
+  c : UInt16,
   start : Int64,
   indent : Int32,
-) -> (Byte, Int64, Int32)? {
+) -> (UInt16, Int64, Int32)? {
   let mut indent = indent
   let save = self.clone()
 
   // skip the rest of the line if it's blank
-  guard scan_blank_line(self.bytes.exact_view(start=self.ix)) is None else {
+  guard scan_blank_line(self.input.exact_view(start=self.ix)) is None else {
     return Some((c, start, indent))
   }
 
@@ -317,47 +282,27 @@ fn LineStart::finish_list_marker(
 ///|
 /// Returns Some(is_checked) when a task list marker was found.
 fn LineStart::scan_task_list_marker(self : LineStart) -> Bool? {
-  let save = self.clone()
-  ignore(self.scan_space_upto(3))
-
-  if !self.scan_ch(b'[') {
-    self.restore(save)
+  let cursor = self.clone()
+  ignore(cursor.scan_space_upto(3))
+  guard cursor.scan_ch('[') && cursor.input.get(cursor.ix) is Some(mark) else {
     return None
   }
-  let is_checked = if self.ix < self.bytes.length() {
-    let c = self.bytes.unsafe_get(self.ix)
-    if c.is_ascii_whitespace_no_nl() {
-      self.ix += 1
-      false
-    } else if c == b'x' || c == b'X' {
-      self.ix += 1
-      true
-    } else {
-      self.restore(save)
-      return None
-    }
-  } else {
-    self.restore(save)
+  let checked = match mark {
+    'x' | 'X' => true
+    c if c.is_ascii_whitespace_no_nl() => false
+    _ => return None
+  }
+  cursor.ix += 1
+  guard cursor.scan_ch(']') else { return None }
+  if cursor.input.get(cursor.ix) is Some(c) && !c.is_ascii_whitespace() {
     return None
   }
-  if !self.scan_ch(b']') {
-    self.restore(save)
-    return None
-  }
-  let after = if self.ix < self.bytes.length() {
-    self.bytes.unsafe_get(self.ix).to_char().is_ascii_whitespace()
-  } else {
-    true
-  }
-  if !after {
-    self.restore(save)
-    return None
-  }
-  Some(is_checked)
+  self.restore(cursor)
+  Some(checked)
 }
 
 ///|
-fn LineStart::bytes_scanned(self : LineStart) -> Int32 {
+fn LineStart::offset(self : LineStart) -> Int32 {
   self.ix
 }
 
@@ -374,9 +319,7 @@ fn LineStart::scan_containers(
   options : Options,
 ) -> Int32 {
   let mut i = 0
-  let spine = tree.walk_spine()
-  for idx in 0..<spine.length() {
-    let node_ix = spine[idx]
+  for node_ix in tree.spine {
     let body = tree.nodes[node_ix].item.body
     match body {
       BlockQuote(_) => {
@@ -387,14 +330,7 @@ fn LineStart::scan_containers(
           break
         }
       }
-      ListItem(indent) => {
-        let save = self.clone()
-        if !self.scan_space(indent) && !self.is_at_eol() {
-          self.restore(save)
-          break
-        }
-      }
-      DefinitionListDefinition(indent) => {
+      ListItem(indent) | DefinitionListDefinition(indent) => {
         let save = self.clone()
         if !self.scan_space(indent) && !self.is_at_eol() {
           self.restore(save)

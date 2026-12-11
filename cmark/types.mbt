@@ -13,17 +13,6 @@ pub(all) enum BlockQuoteKind {
 pub extend BlockQuoteKind with Debug::{to_repr}
 
 ///|
-/// Container block kind (Spoiler only).
-#derive(Debug)
-pub(all) enum ContainerKind {
-  Default
-  Spoiler
-}
-
-///|
-pub extend ContainerKind with Debug::{to_repr}
-
-///|
 /// Metadata block kind.
 #derive(Debug)
 pub(all) enum MetadataBlockKind {
@@ -56,8 +45,6 @@ pub(all) enum Tag {
   BlockQuote(BlockQuoteKind?)
   /// A backtick-fenced code block.
   CodeBlock(CodeBlockInfo)
-  /// A container block with the given kind and descriptor.
-  ContainerBlock(ContainerKind, String)
   /// An HTML block.
   HtmlBlock
   /// A list. If the list is ordered the field indicates the number of the
@@ -112,7 +99,6 @@ pub(all) enum TagEnd {
   Heading(HeadingLevel)
   BlockQuote(BlockQuoteKind?)
   CodeBlock
-  ContainerBlock(ContainerKind)
   HtmlBlock
   /// A list, `true` for ordered lists.
   List(Bool)

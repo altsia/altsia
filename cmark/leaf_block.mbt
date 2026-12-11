@@ -16,27 +16,28 @@ fn FirstPass::parse_html_block_type_1_to_5(
   ignore(self.tree.append(Item::{ start: start_ix, end: 0, body: HtmlBlock, }))
   ignore(self.tree.push())
 
-  let bytes = self.text
+  let input = self.text
   let mut ix = start_ix
   let mut end_ix = 0
   while true {
     let line_start_ix = ix
-    ix += scan_nextline(bytes.exact_view(start=ix))
+    ix += scan_nextline(input.exact_view(start=ix))
     self.append_html_line(remaining_space.max(indent), line_start_ix, ix)
 
-    let line_start = LineStart::new(bytes.exact_view(start=ix))
+    let line_start = LineStart::new(input.exact_view(start=ix))
     let n_containers = line_start.scan_containers(self.tree, self.options)
     guard n_containers >= self.tree.spine_len() else {
       end_ix = ix
       break
     }
 
-    guard !bytes_contains_str(self.text, line_start_ix, ix, html_end_tag) else {
+    let line = input.exact_view(start=line_start_ix, end=ix)
+    guard !line.contains(html_end_tag[:]) else {
       end_ix = ix
       break
     }
 
-    let next_line_ix = ix + line_start.bytes_scanned()
+    let next_line_ix = ix + line_start.offset()
     guard next_line_ix != self.text.length() else {
       end_ix = next_line_ix
       break
@@ -62,15 +63,15 @@ fn FirstPass::parse_html_block_type_6_or_7(
   ignore(self.tree.append(Item::{ start: start_ix, end: 0, body: HtmlBlock, }))
   ignore(self.tree.push())
 
-  let bytes = self.text
+  let input = self.text
   let mut ix = start_ix
   let mut end_ix = 0
   while true {
     let line_start_ix = ix
-    ix += scan_nextline(bytes.exact_view(start=ix))
+    ix += scan_nextline(input.exact_view(start=ix))
     self.append_html_line(remaining_space.max(indent), line_start_ix, ix)
 
-    let line_start = LineStart::new(bytes.exact_view(start=ix))
+    let line_start = LineStart::new(input.exact_view(start=ix))
     let n_containers = line_start.scan_containers(self.tree, self.options)
     let at_eol = line_start.is_at_eol()
     guard n_containers >= self.tree.spine_len() && !at_eol else {
@@ -78,9 +79,9 @@ fn FirstPass::parse_html_block_type_6_or_7(
       break
     }
 
-    let next_line_ix = ix + line_start.bytes_scanned()
+    let next_line_ix = ix + line_start.offset()
     let is_end = next_line_ix == self.text.length() ||
-      scan_blank_line(bytes.exact_view(start=next_line_ix)) is Some(_)
+      scan_blank_line(input.exact_view(start=next_line_ix)) is Some(_)
     guard !is_end else {
       end_ix = next_line_ix
       break
@@ -98,16 +99,16 @@ fn FirstPass::parse_fenced_code_block(
   self : FirstPass,
   start_ix : Int32,
   indent : Int32,
-  fence_ch : Byte,
+  fence_ch : UInt16,
   n_fence_char : Int32,
 ) -> Int32 {
-  let bytes = self.text
+  let input = self.text
   let mut info_start = start_ix + n_fence_char
-  info_start += scan_whitespace_no_nl(bytes.exact_view(start=info_start))
-  let mut ix = info_start + scan_nextline(bytes.exact_view(start=info_start))
+  info_start += scan_whitespace_no_nl(input.exact_view(start=info_start))
+  let mut ix = info_start + scan_nextline(input.exact_view(start=info_start))
   let info_end = ix -
-    scan_rev_while(bytes.exact_view(start=info_start, end=ix), c => {
-      c.to_char().is_ascii_whitespace()
+    scan_rev_while(input.exact_view(start=info_start, end=ix), c => {
+      c.is_ascii_whitespace()
     })
   let info_string = unescape(
     self.text,
@@ -119,12 +120,12 @@ fn FirstPass::parse_fenced_code_block(
     self.tree.append(Item::{
       start: start_ix,
       end: 0, // will get set later
-      body: FencedCodeBlock(self.allocs.allocate_cow(info_string)),
+      body: FencedCodeBlock(info_string),
     }),
   )
   ignore(self.tree.push())
   while true {
-    let line_start = LineStart::new(bytes.exact_view(start=ix))
+    let line_start = LineStart::new(input.exact_view(start=ix))
     let n_containers = line_start.scan_containers(self.tree, self.options)
     guard n_containers >= self.tree.spine_len() else {
       // this line will get parsed again as not being part of the code
@@ -134,9 +135,9 @@ fn FirstPass::parse_fenced_code_block(
     ignore(line_start.scan_space(indent))
     let close_line_start = line_start.clone()
     if !close_line_start.scan_space(4 - indent) {
-      let close_ix = ix + close_line_start.bytes_scanned()
+      let close_ix = ix + close_line_start.offset()
       if scan_closing_code_fence(
-          bytes.exact_view(start=close_ix),
+          input.exact_view(start=close_ix),
           fence_ch,
           n_fence_char,
         )
@@ -144,14 +145,14 @@ fn FirstPass::parse_fenced_code_block(
         ix = close_ix + n
         self.pop(ix)
         // try to read trailing whitespace or it will register as a completely blank line
-        return scan_blank_line(bytes.exact_view(start=ix)).map_or(ix, blank => {
+        return scan_blank_line(input.exact_view(start=ix)).map_or(ix, blank => {
           ix + blank
         })
       }
     }
     let remaining_space = line_start.remaining_space()
-    ix += line_start.bytes_scanned()
-    let next_ix = ix + scan_nextline(bytes.exact_view(start=ix))
+    ix += line_start.offset()
+    let next_ix = ix + scan_nextline(input.exact_view(start=ix))
     self.append_code_text(remaining_space, ix, next_ix)
     ix = next_ix
   }
@@ -162,10 +163,10 @@ fn FirstPass::parse_fenced_code_block(
 fn FirstPass::parse_metadata_block(
   self : FirstPass,
   start_ix : Int32,
-  metadata_block_ch : Byte,
+  metadata_block_ch : UInt16,
 ) -> Int32 {
-  let bytes = self.text
-  let metadata_block_kind = if metadata_block_ch == b'-' {
+  let input = self.text
+  let metadata_block_kind = if metadata_block_ch == '-' {
     YamlStyle
   } else {
     PlusesStyle
@@ -173,7 +174,7 @@ fn FirstPass::parse_metadata_block(
   // 3 delimiter characters
   let mut ix = start_ix +
     3 +
-    scan_nextline(bytes.exact_view(start=start_ix + 3))
+    scan_nextline(input.exact_view(start=start_ix + 3))
   ignore(
     self.tree.append(Item::{
       start: start_ix,
@@ -183,13 +184,13 @@ fn FirstPass::parse_metadata_block(
   )
   ignore(self.tree.push())
   while true {
-    let line_start = LineStart::new(bytes.exact_view(start=ix))
+    let line_start = LineStart::new(input.exact_view(start=ix))
     let n_containers = line_start.scan_containers(self.tree, self.options)
     guard n_containers >= self.tree.spine_len() else { break }
-    let (indent, _) = calc_indent(bytes.exact_view(start=ix), 4)
+    let (indent, _) = calc_indent(input.exact_view(start=ix), 4)
     if indent == 0 {
       if scan_closing_metadata_block(
-          bytes.exact_view(start=ix),
+          input.exact_view(start=ix),
           metadata_block_ch,
         )
         is Some(n) {
@@ -198,8 +199,8 @@ fn FirstPass::parse_metadata_block(
       }
     }
     let remaining_space = line_start.remaining_space()
-    ix += line_start.bytes_scanned()
-    let next_ix = ix + scan_nextline(bytes.exact_view(start=ix))
+    ix += line_start.offset()
+    let next_ix = ix + scan_nextline(input.exact_view(start=ix))
     self.append_code_text(remaining_space, ix, next_ix)
     ix = next_ix
   }
@@ -207,7 +208,7 @@ fn FirstPass::parse_metadata_block(
   self.pop(ix)
 
   // try to read trailing whitespace or it will register as a completely blank line
-  scan_blank_line(bytes.exact_view(start=ix)).map_or(ix, n => ix + n)
+  scan_blank_line(input.exact_view(start=ix)).map_or(ix, n => ix + n)
 }
 
 ///|
@@ -217,33 +218,17 @@ fn FirstPass::append_code_text(
   start : Int32,
   end : Int32,
 ) -> Unit {
-  let mut start = start
   if remaining_space > 0 {
     let spaces = String::repeat(" ", remaining_space)
-    let cow_ix = self.allocs.allocate_cow(spaces)
     ignore(
       self.tree.append(Item::{
         start,
         end: start,
-        body: SynthesizeText(cow_ix),
+        body: SynthesizeText(spaces),
       }),
     )
   }
-  while true {
-    guard bytes_find_byte(self.text, start, end, 0) is Some(offset) else {
-      break
-    }
-    self.tree.append_text(start, start + offset)
-    ignore(
-      self.tree.append(Item::{
-        start: start + offset,
-        end: start + offset + 1,
-        body: SynthesizeChar('\u{fffd}'),
-      }),
-    )
-    start += offset + 1
-  }
-  if self.text.unsafe_get(end - 2) == b'\r' {
+  if self.text.exact_view(start~, end~).has_suffix("\r\n") {
     // Normalize CRLF to LF
     self.tree.append_text(start, end - 2)
     self.tree.append_text(end - 1, end)
@@ -262,16 +247,15 @@ fn FirstPass::append_html_line(
 ) -> Unit {
   if remaining_space > 0 {
     let spaces = String::repeat(" ", remaining_space)
-    let cow_ix = self.allocs.allocate_cow(spaces)
     ignore(
       self.tree.append(Item::{
         start,
         end: start,
-        body: SynthesizeText(cow_ix),
+        body: SynthesizeText(spaces),
       }),
     )
   }
-  if self.text.unsafe_get(end - 2) == b'\r' {
+  if self.text.exact_view(start~, end~).has_suffix("\r\n") {
     // Normalize CRLF to LF
     ignore(self.tree.append(Item::{ start, end: end - 2, body: Html, }))
     ignore(self.tree.append(Item::{ start: end - 1, end, body: Html, }))
@@ -340,7 +324,7 @@ fn FirstPass::finish_empty_list_item(self : FirstPass) -> Unit {
 fn FirstPass::continue_list(
   self : FirstPass,
   start : Int32,
-  ch : Byte,
+  ch : UInt16,
   index : Int64,
 ) -> Unit {
   self.finish_empty_list_item()

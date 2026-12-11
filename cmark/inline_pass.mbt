@@ -5,7 +5,8 @@
 /// Handle inline markup.
 fn Parser::handle_inline(self : Parser) -> Unit raise SyntaxError {
   self.handle_inline_pass1()
-  self.handle_emphasis_and_hard_break()
+  self.handle_decorations_and_hard_break()
+  self.handle_flat_emphasis()
 }
 
 ///|
@@ -16,6 +17,8 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
 
   let block_end = self.tree.nodes[self.tree.peek_up().unwrap()].item.end
   let block_text = self.text.exact_view(start=0, end=block_end)
+  let mut no_round_close = false
+  let mut no_square_close = false
 
   while true {
     guard cur is Some(cur_ix) else { break }
@@ -35,8 +38,12 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
               end: ix - 1,
               body: Text,
             })
-            let link_ix = self.allocs.allocate_link(link_type, uri, "", "")
-            self.tree.nodes[cur_ix].item.body = Link(link_ix)
+            self.tree.nodes[cur_ix].item.body = Link({
+              link_type,
+              dest_url: uri,
+              title: "",
+              id: "",
+            })
             self.tree.nodes[cur_ix].item.end = ix
             self.tree.nodes[cur_ix].next = node
             self.tree.nodes[cur_ix].child = Some(text_node)
@@ -59,12 +66,7 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
             guard inline_html is Some((span, ix)) else { () }
             let node = scan_nodes_to_ix(self.tree, next, ix)
             self.tree.nodes[cur_ix].item.body = if !span.is_empty() {
-              let converted_string = @utf8.decode_lossy(
-                Bytes::from_array(span).exact_view(),
-              )
-              OwnedInlineHtml(
-                self.allocs.allocate_cow(replace_nuls(converted_string)),
-              )
+              OwnedInlineHtml(span)
             } else {
               InlineHtml
             }
@@ -82,6 +84,32 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
         }
         self.tree.nodes[cur_ix].item.body = Text
       }
+      MaybeBracketMathOpen(kind) => {
+        // After a failed search there is no closer of that kind in the remaining siblings.
+        let exhausted = match kind {
+          Round => no_round_close
+          Square => no_square_close
+        }
+        let close = if exhausted {
+          Option::None
+        } else {
+          bracket_math_close(self.tree, cur_ix, kind)
+        }
+        match close {
+          Some(ix) if kind is Square ||
+            self.tree.nodes[cur_ix].item.end != self.tree.nodes[ix].item.start =>
+            self.finish_math_span(cur_ix, ix, kind is Square)
+          Some(_) => self.tree.emit_escaped_bracket(cur_ix)
+          None => {
+            match kind {
+              Round => no_round_close = true
+              Square => no_square_close = true
+            }
+            self.tree.emit_escaped_bracket(cur_ix)
+          }
+        }
+      }
+      MaybeBracketMathClose(_) => self.tree.emit_escaped_bracket(cur_ix)
       MaybeMath(brace_context) => {
         let is_display = self.tree.nodes[cur_ix].next.map_or(false, next_ix => {
           self.tree.nodes[next_ix].item.body is MaybeMath(_)
@@ -236,11 +264,16 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
             }
             cur = Some(tos.node)
             cur_ix = tos.node
-            let link_ix = self.allocs.allocate_link(Inline, url, title, "")
+            let link : LinkData = {
+              link_type: Inline,
+              dest_url: url,
+              title,
+              id: "",
+            }
             self.tree.nodes[cur_ix].item.body = if tos.ty is Image {
-              Image(link_ix)
+              Image(link)
             } else {
-              Link(link_ix)
+              Link(link)
             }
             self.tree.nodes[cur_ix].child = self.tree.nodes[cur_ix].next
             self.tree.nodes[cur_ix].next = next_node
@@ -256,11 +289,20 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
             }
           }
           None => {
-            // ok, so its not an inline link. maybe it is a reference
+            // Reference scanning sees the escaped `[` of an unmatched `\[`, not its backslash.
+            if next is Some(ix) &&
+              self.tree.nodes[ix].item.body is MaybeBracketMathOpen(Square) &&
+              (
+                no_square_close ||
+                bracket_math_close(self.tree, ix, Square) is None
+              ) {
+              no_square_close = true
+              self.tree.emit_escaped_bracket(ix)
+            }
             let scan_result = scan_reference(
               self.tree,
               block_text,
-              cur_ix,
+              next,
               self.options,
             )
             let (node_after_link, link_type) = match scan_result {
@@ -310,23 +352,10 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
               }
             }
 
-            let id = label.map_or("", entry => {
-              let (label, _) = entry
-              match label {
-                ReferenceLabel::Link(l) | ReferenceLabel::Footnote(l) => l
-              }
-            })
-
             // see if it's a footnote reference
             guard label is Some(label) else { () }
             match label {
               (ReferenceLabel::Footnote(l), end) => {
-                let footref = self.allocs.allocate_cow(l)
-                if self.allocs.footdefs.contains(l) {
-                  let def = self.allocs.footdefs[l]
-                  def._use_count += 1
-                  self.allocs.footdefs[l] = def
-                }
                 let should_emit = !self.options.options_has_gfm_footnotes() ||
                   self.allocs.footdefs.contains(l)
                 if should_emit {
@@ -344,9 +373,7 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
                   }
                   self.tree.nodes[footnote_ix].next = next
                   self.tree.nodes[footnote_ix].child = None
-                  self.tree.nodes[footnote_ix].item.body = FootnoteReference(
-                    footref,
-                  )
+                  self.tree.nodes[footnote_ix].item.body = FootnoteReference(l)
                   self.tree.nodes[footnote_ix].item.end = end
                   prev = Some(footnote_ix)
                   cur = next
@@ -355,19 +382,11 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
                 }
               }
               (ReferenceLabel::Link(link_label), end) =>
-                if self.fetch_link_type_url_title(
-                    link_label,
-                    (self.tree.nodes[tos.node].item.start, end),
-                    link_type,
-                  )
-                  is Some((def_link_type, url, title)) {
-                  let link_ix = self.allocs.allocate_link(
-                    def_link_type, url, title, id,
-                  )
+                if self.resolve_reference(link_label, link_type) is Some(link) {
                   self.tree.nodes[tos.node].item.body = if tos.ty is Image {
-                    Image(link_ix)
+                    Image(link)
                   } else {
-                    Link(link_ix)
+                    Link(link)
                   }
                   let label_node = self.tree.nodes[tos.node].next
 
@@ -409,6 +428,36 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
 }
 
 ///|
+fn Tree::emit_escaped_bracket(self : Tree[Item], ix : Int32) -> Unit {
+  let node = self.nodes[ix]
+  node.item.start += 1
+  node.item.body = Text
+  if node.next is Some(next) {
+    let tail = self.nodes[next]
+    if tail.item.body is Text && node.item.end == tail.item.start {
+      node.item.end = tail.item.end
+      node.next = tail.next
+    }
+  }
+}
+
+///|
+fn bracket_math_close(
+  tree : Tree[Item],
+  open : Int32,
+  kind : BracketMathKind,
+) -> Int32? {
+  for cursor = tree.nodes[open].next {
+    guard cursor is Some(ix) else { break None }
+    let node = tree.nodes[ix]
+    if node.item.body is MaybeBracketMathClose(other) && other == kind {
+      break Some(ix)
+    }
+    continue node.next
+  }
+}
+
+///|
 priv enum ReferenceLabel {
   Link(String)
   Footnote(String)
@@ -440,60 +489,55 @@ fn scan_nodes_to_ix(tree : Tree[Item], node : Int32?, ix : Int32) -> Int32? {
 /// Scans an inline link label, which cannot be interrupted.
 fn scan_link_label(
   tree : Tree[Item],
-  text : BytesView,
+  text : StringView,
   options : Options,
 ) -> (Int32, ReferenceLabel)? {
-  let bytes = text
-  guard bytes.length() >= 2 && bytes.unsafe_get(0) == b'[' else { return None }
+  guard text.length() >= 2 && text.unsafe_get(0) == '[' else { return None }
   let is_footnote = options.contains(enable_footnotes()) &&
-    bytes.length() > 2 &&
-    bytes.unsafe_get(1) == b'^' &&
-    bytes.unsafe_get(2) != b']'
+    text.length() > 2 &&
+    text.unsafe_get(1) == '^' &&
+    text.unsafe_get(2) != ']'
   if is_footnote {
-    let handler : ((BytesView) -> Int32?)? = if options.options_has_gfm_footnotes() {
+    let handler : ((StringView) -> Int32?)? = if options.options_has_gfm_footnotes() {
       None
     } else {
-      Some((bytes : BytesView) => {
-        Some(skip_container_prefixes(tree, bytes, options))
+      Some((tail : StringView) => {
+        Some(skip_container_prefixes(tree, tail, options))
       })
     }
     guard scan_link_label_rest(text, 2, handler, tree.is_in_table())
-      is Some((byte_index, cow)) else {
+      is Some((length, label)) else {
       ()
     }
-    return Some((byte_index + 2, ReferenceLabel::Footnote(cow)))
+    return Some((length + 2, ReferenceLabel::Footnote(label)))
   }
-  let handler : ((BytesView) -> Int32?)? = Some((bytes : BytesView) => {
-    Some(skip_container_prefixes(tree, bytes, options))
+  let handler : ((StringView) -> Int32?)? = Some((tail : StringView) => {
+    Some(skip_container_prefixes(tree, tail, options))
   })
-  scan_link_label_rest(text, 1, handler, tree.is_in_table()).map(label => {
-    let (byte_index, cow) = label
-    (byte_index + 1, ReferenceLabel::Link(cow))
+  scan_link_label_rest(text, 1, handler, tree.is_in_table()).map(result => {
+    let (length, label) = result
+    (length + 1, ReferenceLabel::Link(label))
   })
 }
 
 ///|
 fn scan_reference(
   tree : Tree[Item],
-  text : BytesView,
-  cur_ix : Int32,
+  text : StringView,
+  cur : Int32?,
   options : Options,
 ) -> RefScan {
-  let start = tree.nodes[cur_ix].item.end
+  guard cur is Some(cur_ix) else { return RefScan::Failed }
+  let start = tree.nodes[cur_ix].item.start
   let tail = text.exact_view(start~)
 
-  if tail.has_prefix(b"[]".exact_view()) {
-    guard tree.nodes[cur_ix].next is Some(next_ix) &&
-      tree.nodes[next_ix].item.start == tree.nodes[cur_ix].item.end else {
-      return RefScan::Failed
-    }
-    guard tree.nodes[next_ix].next is Some(closing_node) else {
+  if tail.has_prefix("[]") {
+    guard tree.nodes[cur_ix].next is Some(closing_node) else {
       return RefScan::Failed
     }
     RefScan::Collapsed(tree.nodes[closing_node].next)
   } else {
-    guard scan_link_label(tree, text.exact_view(start~), options)
-      is Some((ix, label)) else {
+    guard scan_link_label(tree, tail, options) is Some((ix, label)) else {
       return RefScan::Failed
     }
     match label {
@@ -501,11 +545,6 @@ fn scan_reference(
       ReferenceLabel::Footnote(_) => RefScan::UnexpectedFootnote
     }
   }
-}
-
-///|
-fn replace_nuls(s : String) -> String {
-  s.replace_all(old="\u{0}", new="\u{fffd}")
 }
 
 ///|
@@ -528,7 +567,7 @@ struct LinkStack {
 }
 
 ///|
-fn link_stack_new() -> LinkStack {
+fn LinkStack::new() -> LinkStack {
   { inner: [], disabled_ix: 0, }
 }
 

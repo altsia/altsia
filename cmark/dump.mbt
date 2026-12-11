@@ -15,20 +15,18 @@ pub fn event_dump(
 
 ///|
 fn dump_escape(s : String) -> String {
-  let bytes = @utf8.encode(s)
-  let buf = @buffer.Buffer(capacity=bytes.length())
-  for i in 0..<bytes.length() {
-    let b = bytes.unsafe_get(i)
-    match b.to_int() {
-      0x5c => buf.write_bytesview(b"\\\\".exact_view())
-      0x0a => buf.write_bytesview(b"\\n".exact_view())
-      0x0d => buf.write_bytesview(b"\\r".exact_view())
-      0x09 => buf.write_bytesview(b"\\t".exact_view())
-      0x7c => buf.write_bytesview(b"\\|".exact_view())
-      _ => buf.write_byte(b)
+  let buf = StringBuilder()
+  for c in s {
+    match c {
+      '\\' => buf.write_string("\\\\")
+      '\n' => buf.write_string("\\n")
+      '\r' => buf.write_string("\\r")
+      '\t' => buf.write_string("\\t")
+      '|' => buf.write_string("\\|")
+      _ => buf.write_char(c)
     }
   }
-  @utf8.decode_lossy(buf.to_bytes().exact_view())
+  buf.to_string()
 }
 
 ///|
@@ -65,8 +63,6 @@ fn dump_tag(tag : Tag) -> String {
       join_attrs(attrs)
     BlockQuote(kind) => "Start|BlockQuote|" + blockquote_str(kind)
     CodeBlock(info) => "Start|CodeBlock|Fenced(" + dump_escape(info) + ")"
-    ContainerBlock(kind, d) =>
-      "Start|ContainerBlock|" + container_str(kind) + "|" + dump_escape(d)
     HtmlBlock => "Start|HtmlBlock"
     List(start) => "Start|List|" + list_str(start)
     Item => "Start|Item"
@@ -110,7 +106,6 @@ fn dump_tag_end(te : TagEnd) -> String {
     Heading(level) => "End|Heading|" + level_str(level)
     BlockQuote(kind) => "End|BlockQuote|" + blockquote_str(kind)
     CodeBlock => "End|CodeBlock"
-    ContainerBlock(kind) => "End|ContainerBlock|" + container_str(kind)
     HtmlBlock => "End|HtmlBlock"
     List(b) => "End|List|" + b.to_string()
     Item => "End|Item"
@@ -181,14 +176,6 @@ fn blockquote_str(kind : BlockQuoteKind?) -> String {
     Important => "Important"
     Warning => "Warning"
     Caution => "Caution"
-  }
-}
-
-///|
-fn container_str(kind : ContainerKind) -> String {
-  match kind {
-    Default => "Default"
-    Spoiler => "Spoiler"
   }
 }
 

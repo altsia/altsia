@@ -1,6 +1,3 @@
 members = [
   "./cmark",
-  "./notiz",
-  "./obsmark",
-  "./dulox",
 ]

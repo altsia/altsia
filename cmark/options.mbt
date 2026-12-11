@@ -81,9 +81,23 @@ pub fn enable_old_footnotes() -> Options {
 }
 
 ///|
-/// Enables inline and display math.
-pub fn enable_math() -> Options {
-  { flags: 1 << 10, }
+pub(all) enum MathStyle {
+  Dollar
+  Bracket
+  Both
+}
+
+///|
+/// Enables inline and display math for the selected delimiters.
+pub fn enable_math(style : MathStyle) -> Options {
+  let dollar : UInt32 = 1 << 10
+  let bracket : UInt32 = 1 << 16
+  let flags = match style {
+    Dollar => dollar
+    Bracket => bracket
+    Both => dollar | bracket
+  }
+  { flags, }
 }
 
 ///|
@@ -104,12 +118,6 @@ pub fn enable_definition_list() -> Options {
 /// Enables Obsidian-style wikilinks.
 pub fn enable_wikilinks() -> Options {
   { flags: 1 << 15, }
-}
-
-///|
-/// Enables colon-delimited container extension blocks.
-pub fn enable_container_extensions() -> Options {
-  { flags: 1 << 16, }
 }
 
 ///|

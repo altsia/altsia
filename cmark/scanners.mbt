@@ -1,25 +1,39 @@
 //! Scanners for fragments of CommonMark syntax.
 //!
-//! Byte-oriented scanning over a UTF-8 `Bytes` view.
+//! All offsets and lengths are in UTF-16 code units.
 
 ///|
-fn Byte::is_ascii_whitespace_no_nl(c : Byte) -> Bool {
-  c.to_char().is_ascii_whitespace() && c != b'\n' && c != b'\r'
+fn UInt16::is_ascii_whitespace(c : UInt16) -> Bool {
+  c == ' ' || (c >= '\t' && c <= '\r')
 }
 
 ///|
-fn Byte::is_ascii_alphanumeric(c : Byte) -> Bool {
-  let ch = c.to_char()
-  ch.is_ascii_alphabetic() || ch.is_ascii_digit()
+fn UInt16::is_ascii_digit(c : UInt16) -> Bool {
+  c >= '0' && c <= '9'
 }
 
 ///|
-fn Byte::is_ascii_letterdigitdash(c : Byte) -> Bool {
-  c == b'-' || c.is_ascii_alphanumeric()
+fn UInt16::is_ascii_alphabetic(c : UInt16) -> Bool {
+  (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
 ///|
-fn Byte::is_valid_unquoted_attr_value_char(c : Byte) -> Bool {
+fn UInt16::is_ascii_whitespace_no_nl(c : UInt16) -> Bool {
+  c.is_ascii_whitespace() && c != '\n' && c != '\r'
+}
+
+///|
+fn UInt16::is_ascii_alphanumeric(c : UInt16) -> Bool {
+  c.is_ascii_alphabetic() || c.is_ascii_digit()
+}
+
+///|
+fn UInt16::is_ascii_letterdigitdash(c : UInt16) -> Bool {
+  c == '-' || c.is_ascii_alphanumeric()
+}
+
+///|
+fn UInt16::is_valid_unquoted_attr_value_char(c : UInt16) -> Bool {
   let b = c.to_int()
   b != 0x27 &&
   b != 0x22 &&
@@ -34,7 +48,7 @@ fn Byte::is_valid_unquoted_attr_value_char(c : Byte) -> Bool {
 
 ///|
 /// scan a single character
-fn scan_ch(data : BytesView, c : Byte) -> Int32 {
+fn scan_ch(data : StringView, c : UInt16) -> Int32 {
   if !data.is_empty() && data.unsafe_get(0) == c {
     1
   } else {
@@ -43,7 +57,7 @@ fn scan_ch(data : BytesView, c : Byte) -> Int32 {
 }
 
 ///|
-fn scan_while(data : BytesView, f : (Byte) -> Bool) -> Int32 {
+fn scan_while(data : StringView, f : (UInt16) -> Bool) -> Int32 {
   let mut i = 0
   while i < data.length() && f(data.unsafe_get(i)) {
     i += 1
@@ -52,16 +66,7 @@ fn scan_while(data : BytesView, f : (Byte) -> Bool) -> Int32 {
 }
 
 ///|
-fn scan_while_max(data : BytesView, f : (Byte) -> Bool, m : Int32) -> Int32 {
-  let mut i = 0
-  while i < data.length() && i < m && f(data.unsafe_get(i)) {
-    i += 1
-  }
-  i
-}
-
-///|
-fn scan_rev_while(data : BytesView, f : (Byte) -> Bool) -> Int32 {
+fn scan_rev_while(data : StringView, f : (UInt16) -> Bool) -> Int32 {
   let mut i = data.length()
   while i > 0 && f(data.unsafe_get(i - 1)) {
     i -= 1
@@ -70,7 +75,7 @@ fn scan_rev_while(data : BytesView, f : (Byte) -> Bool) -> Int32 {
 }
 
 ///|
-fn scan_ch_repeat(data : BytesView, c : Byte) -> Int32 {
+fn scan_ch_repeat(data : StringView, c : UInt16) -> Int32 {
   scan_while(data, x => x == c)
 }
 
@@ -78,17 +83,17 @@ fn scan_ch_repeat(data : BytesView, c : Byte) -> Int32 {
 // a different function.
 
 ///|
-fn scan_whitespace_no_nl(data : BytesView) -> Int32 {
+fn scan_whitespace_no_nl(data : StringView) -> Int32 {
   scan_while(data, c => c.is_ascii_whitespace_no_nl())
 }
 
 ///|
-fn scan_eol(bytes : BytesView) -> Int32? {
-  guard !bytes.is_empty() else { return Some(0) }
-  let c = bytes.unsafe_get(0)
-  guard c != b'\n' else { return Some(1) }
-  guard c != b'\r' else {
-    if bytes.length() >= 2 && bytes.unsafe_get(1) == b'\n' {
+fn scan_eol(view : StringView, start~ : Int32 = 0) -> Int32? {
+  guard start < view.length() else { return Some(0) }
+  let c = view.unsafe_get(start)
+  guard c != '\n' else { return Some(1) }
+  guard c != '\r' else {
+    if start + 1 < view.length() && view.unsafe_get(start + 1) == '\n' {
       return Some(2)
     }
     return Some(1)
@@ -97,69 +102,72 @@ fn scan_eol(bytes : BytesView) -> Int32? {
 }
 
 ///|
-fn scan_blank_line(bytes : BytesView) -> Int32? {
-  let i = scan_whitespace_no_nl(bytes)
-  scan_eol(bytes.exact_view(start=i)).map(n => i + n)
+fn scan_blank_line(view : StringView) -> Int32? {
+  let i = scan_whitespace_no_nl(view)
+  scan_eol(view, start=i).map(n => i + n)
 }
 
 ///|
-fn scan_nextline(bytes : BytesView) -> Int32 {
+fn scan_nextline(view : StringView) -> Int32 {
   // Per CommonMark, a line ending is LF, CRLF, or a lone CR.
   let mut i = 0
-  while i < bytes.length() {
-    let c = bytes.unsafe_get(i)
-    guard c != b'\n' else { return i + 1 }
-    if c == b'\r' {
-      guard !(bytes.length() > i + 1 && bytes.unsafe_get(i + 1) == b'\n') else {
+  while i < view.length() {
+    let c = view.unsafe_get(i)
+    guard c != '\n' else { return i + 1 }
+    if c == '\r' {
+      guard !(view.length() > i + 1 && view.unsafe_get(i + 1) == '\n') else {
         return i + 2
       }
       return i + 1
     }
     i += 1
   }
-  bytes.length()
+  view.length()
 }
 
-// return: end byte for closing code fence, or None
+// return: end offset for closing code fence, or None
 // if the line is ! a closing code fence
 
 ///|
 fn scan_closing_code_fence(
-  bytes : BytesView,
-  fence_char : Byte,
+  view : StringView,
+  fence_char : UInt16,
   n_fence_char : Int32,
 ) -> Int32? {
-  guard !bytes.is_empty() else { return Some(0) }
-  let num_fence_chars_found = scan_ch_repeat(bytes, fence_char)
+  guard !view.is_empty() else { return Some(0) }
+  let num_fence_chars_found = scan_ch_repeat(view, fence_char)
   guard num_fence_chars_found >= n_fence_char else { return None }
   let mut i = num_fence_chars_found
-  let num_trailing_spaces = scan_ch_repeat(bytes.exact_view(start=i), b' ')
+  let num_trailing_spaces = scan_ch_repeat(view.exact_view(start=i), ' ')
   i += num_trailing_spaces
-  scan_eol(bytes.exact_view(start=i)).map(_ => i)
+  scan_eol(view, start=i).map(_ => i)
 }
 
-// return: end byte for closing metadata block, or None
+// return: end offset for closing metadata block, or None
 // if the line is ! a closing metadata block
 
 ///|
-fn scan_closing_metadata_block(bytes : BytesView, fence_char : Byte) -> Int32? {
-  let mut num_fence_chars_found = scan_ch_repeat(bytes, fence_char)
+fn scan_closing_metadata_block(
+  view : StringView,
+  fence_char : UInt16,
+) -> Int32? {
+  let mut num_fence_chars_found = scan_ch_repeat(view, fence_char)
   if num_fence_chars_found != 3 {
     // if YAML style metadata block the closing character can also be `.`
-    guard fence_char == b'-' else { return None }
-    num_fence_chars_found = scan_ch_repeat(bytes, b'.')
+    guard fence_char == '-' else { return None }
+    num_fence_chars_found = scan_ch_repeat(view, '.')
     guard num_fence_chars_found == 3 else { return None }
   }
   let mut i = num_fence_chars_found
-  let num_trailing_spaces = scan_ch_repeat(bytes.exact_view(start=i), b' ')
+  let num_trailing_spaces = scan_ch_repeat(view.exact_view(start=i), ' ')
   i += num_trailing_spaces
-  scan_eol(bytes.exact_view(start=i)).map(_ => i)
+  scan_eol(view, start=i).map(_ => i)
 }
 
-// returned pair is (number of bytes, number of spaces)
+// returned pair is (number of code units, number of spaces)
 
 ///|
-fn calc_indent(text : BytesView, max : Int32) -> (Int32, Int32) {
+fn calc_indent(text : StringView, max : Int32) -> (Int32, Int32) {
   let mut spaces = 0
   let mut offset = 0
 
@@ -167,12 +175,12 @@ fn calc_indent(text : BytesView, max : Int32) -> (Int32, Int32) {
   while i < text.length() {
     offset = i
     let b = text.unsafe_get(i)
-    if b == b' ' {
+    if b == ' ' {
       spaces += 1
       if spaces == max {
         break
       }
-    } else if b == b'\t' {
+    } else if b == '\t' {
       let new_spaces = spaces + 4 - (spaces & 3)
       if new_spaces > max {
         break
@@ -195,21 +203,21 @@ fn calc_indent(text : BytesView, max : Int32) -> (Int32, Int32) {
 ///
 /// Returns Err(x) when it does ! find an hrule and x is
 /// the offset in data before no hrule can appear.
-fn scan_hrule(bytes : BytesView) -> Result[Int32, Int32] {
-  guard bytes.length() >= 3 else { return Err(0) }
-  let c = bytes.unsafe_get(0)
-  guard c == b'-' else { return Err(0) }
+fn scan_hrule(view : StringView) -> Result[Int32, Int32] {
+  guard view.length() >= 3 else { return Err(0) }
+  let c = view.unsafe_get(0)
+  guard c == '-' else { return Err(0) }
   let mut n = 0
   let mut i = 0
 
-  while i < bytes.length() {
-    let b = bytes.unsafe_get(i)
-    if b == b'\n' || b == b'\r' {
-      i += scan_eol(bytes.exact_view(start=i)).unwrap_or(0)
+  while i < view.length() {
+    let b = view.unsafe_get(i)
+    if b == '\n' || b == '\r' {
+      i += scan_eol(view, start=i).unwrap_or(0)
       break
     } else if b == c {
       n += 1
-    } else if b == b' ' || b == b'\t' {
+    } else if b == ' ' || b == '\t' {
       ()
     } else {
       return Err(i)
@@ -223,11 +231,11 @@ fn scan_hrule(bytes : BytesView) -> Result[Int32, Int32] {
 ///|
 /// Scan an ATX heading opening sequence.
 ///
-/// Returns number of bytes in prefix and level.
-fn scan_atx_heading(data : BytesView) -> HeadingLevel? {
-  let level = scan_ch_repeat(data, b'#')
+/// Returns number of code units in prefix and level.
+fn scan_atx_heading(data : StringView) -> HeadingLevel? {
+  let level = scan_ch_repeat(data, '#')
   let ok = if level < data.length() {
-    data.unsafe_get(level).to_char().is_ascii_whitespace()
+    data.unsafe_get(level).is_ascii_whitespace()
   } else {
     true
   }
@@ -238,11 +246,11 @@ fn scan_atx_heading(data : BytesView) -> HeadingLevel? {
   }
 }
 
-// returns number of bytes in line (including trailing
+// returns number of code units in line (including trailing
 // newline) and column alignments
 
 ///|
-fn scan_table_head(data : BytesView) -> (Int32, Array[Alignment]) {
+fn scan_table_head(data : StringView) -> (Int32, Array[Alignment]) {
   let (i0, spaces) = calc_indent(data, 4)
   let mut i = i0
   guard !(spaces > 3 || i == data.length()) else { return (0, []) }
@@ -252,19 +260,19 @@ fn scan_table_head(data : BytesView) -> (Int32, Array[Alignment]) {
   let mut found_pipe = false
   let mut found_hyphen = false
   let mut found_hyphen_in_col = false
-  if data.unsafe_get(i) == b'|' {
+  if data.unsafe_get(i) == '|' {
     i += 1
     found_pipe = true
   }
   while i < data.length() {
-    if scan_eol(data.exact_view(start=i)) is Some(n) {
+    if scan_eol(data, start=i) is Some(n) {
       i += n
       break
     }
     let c = data.unsafe_get(i)
-    if c == b' ' {
+    if c == ' ' {
       ()
-    } else if c == b':' {
+    } else if c == ':' {
       active_col = match (start_col, active_col) {
         (true, None) => Left
         (false, Left) => Center
@@ -272,11 +280,11 @@ fn scan_table_head(data : BytesView) -> (Int32, Array[Alignment]) {
         _ => active_col
       }
       start_col = false
-    } else if c == b'-' {
+    } else if c == '-' {
       start_col = false
       found_hyphen = true
       found_hyphen_in_col = true
-    } else if c == b'|' {
+    } else if c == '|' {
       start_col = true
       found_pipe = true
       cols.push(active_col)
@@ -307,19 +315,19 @@ fn scan_table_head(data : BytesView) -> (Int32, Array[Alignment]) {
 ///|
 /// Scan code fence.
 ///
-/// Returns number of bytes scanned and the char that is repeated to make the
+/// Returns number of code units scanned and the char that is repeated to make the
 /// code fence.
-fn scan_code_fence(data : BytesView) -> (Int32, Byte)? {
+fn scan_code_fence(data : StringView) -> (Int32, UInt16)? {
   guard !data.is_empty() else { return None }
   let c = data.unsafe_get(0)
-  guard c == b'`' else { return None }
+  guard c == '`' else { return None }
   let i = 1 + scan_ch_repeat(data.exact_view(start=1), c)
   if i >= 3 {
     let suffix = data.exact_view(start=i)
     let next_line = i + scan_nextline(suffix)
     let mut j = 0
     while j < next_line - i {
-      guard suffix.unsafe_get(j) != b'`' else { return None }
+      guard suffix.unsafe_get(j) != '`' else { return None }
       j += 1
     }
     Some((i, c))
@@ -329,33 +337,18 @@ fn scan_code_fence(data : BytesView) -> (Int32, Byte)? {
 }
 
 ///|
-fn scan_interrupting_container_extensions_fence(data : BytesView) -> Bool {
-  let fence_length = scan_ch_repeat(data, b':')
-  let kind_start = fence_length +
-    scan_whitespace_no_nl(data.exact_view(start=fence_length))
-  let kind_length = scan_while(data.exact_view(start=kind_start), c => {
-    c.is_ascii_alphanumeric() ||
-    c == b'_' ||
-    c == b'-' ||
-    c == b':' ||
-    c == b'.'
-  })
-  fence_length > 2 && kind_length > 0
-}
-
-///|
-/// Scan metadata block, returning the number of delimiter bytes
+/// Scan metadata block, returning the number of delimiters
 /// (always 3 for now) and the delimiter character.
 fn scan_metadata_block(
-  data : BytesView,
+  data : StringView,
   yaml_style_enabled : Bool,
   pluses_style_enabled : Bool,
-) -> (Int32, Byte)? {
+) -> (Int32, UInt16)? {
   // Only if metadata blocks are enabled
   guard yaml_style_enabled || pluses_style_enabled else { None }
   guard !data.is_empty() else { return None }
   let c = data.unsafe_get(0)
-  guard (c == b'-' && yaml_style_enabled) || (c == b'+' && pluses_style_enabled) else {
+  guard (c == '-' && yaml_style_enabled) || (c == '+' && pluses_style_enabled) else {
     return None
   }
   let i = 1 + scan_ch_repeat(data.exact_view(start=1), c)
@@ -363,9 +356,7 @@ fn scan_metadata_block(
   let next_line = scan_nextline(data.exact_view(start=i))
   let mut j = 0
   while j < next_line {
-    guard data.unsafe_get(i + j).to_char().is_ascii_whitespace() else {
-      return None
-    }
+    guard data.unsafe_get(i + j).is_ascii_whitespace() else { return None }
     j += 1
   }
   guard i == 3 else { None }
@@ -390,9 +381,9 @@ fn scan_metadata_block(
 }
 
 ///|
-fn scan_blockquote_start(data : BytesView) -> Int32? {
-  guard !data.is_empty() && data.unsafe_get(0) == b'>' else { None }
-  let space = if data.length() >= 2 && data.unsafe_get(1) == b' ' {
+fn scan_blockquote_start(data : StringView) -> Int32? {
+  guard !data.is_empty() && data.unsafe_get(0) == '>' else { None }
+  let space = if data.length() >= 2 && data.unsafe_get(1) == ' ' {
     1
   } else {
     0
@@ -401,48 +392,48 @@ fn scan_blockquote_start(data : BytesView) -> Int32? {
 }
 
 ///|
-/// return number of bytes scanned, delimiter, start index, and indent
-fn scan_listitem(bytes : BytesView) -> (Int32, Byte, Int32, Int32)? {
-  guard !bytes.is_empty() else { return None }
-  let mut c = bytes.unsafe_get(0)
-  let (w, start) = if c == b'-' || c == b'+' || c == b'*' {
+/// return number of code units scanned, delimiter, start index, and indent
+fn scan_listitem(view : StringView) -> (Int32, UInt16, Int32, Int32)? {
+  guard !view.is_empty() else { return None }
+  let mut c = view.unsafe_get(0)
+  let (w, start) = if c == '-' || c == '+' || c == '*' {
     (1, 0)
-  } else if c >= b'0' && c <= b'9' {
-    let (length, start) = parse_decimal(bytes, 9)
-    guard length < bytes.length() else { return None }
-    c = bytes.unsafe_get(length)
-    guard c == b'.' || c == b')' else { return None }
+  } else if c >= '0' && c <= '9' {
+    let (length, start) = parse_decimal(view, 9)
+    guard length < view.length() else { return None }
+    c = view.unsafe_get(length)
+    guard c == '.' || c == ')' else { return None }
     (length + 1, start)
   } else {
     return None
   }
   // TODO: replace calc_indent with scan_leading_whitespace, for tab correctness
-  let (postn0, postindent0) = calc_indent(bytes.exact_view(start=w), 5)
+  let (postn0, postindent0) = calc_indent(view.exact_view(start=w), 5)
   let mut postn = postn0
   let mut postindent = postindent0
   if postindent == 0 {
-    guard scan_eol(bytes.exact_view(start=w)) is Some(_) else { return None }
+    guard scan_eol(view, start=w) is Some(_) else { return None }
     postindent += 1
   } else if postindent > 4 {
     postn = 1
     postindent = 1
   }
-  if scan_blank_line(bytes.exact_view(start=w)) is Some(_) {
+  if scan_blank_line(view.exact_view(start=w)) is Some(_) {
     postn = 0
     postindent = 1
   }
   Some((w + postn, c, start, w + postindent))
 }
 
-// returns (number of bytes, parsed decimal)
+// returns (number of code units, parsed decimal)
 
 ///|
-fn parse_decimal(bytes : BytesView, limit : Int32) -> (Int32, Int32) {
+fn parse_decimal(view : StringView, limit : Int32) -> (Int32, Int32) {
   let mut count = 0
   let mut acc = 0
-  while count < bytes.length() && count < limit {
-    let b = bytes.unsafe_get(count)
-    if !b.to_char().is_ascii_digit() {
+  while count < view.length() && count < limit {
+    let b = view.unsafe_get(count)
+    if !b.is_ascii_digit() {
       break
     }
     let digit = b.to_int() - 0x30
@@ -459,40 +450,40 @@ fn parse_decimal(bytes : BytesView, limit : Int32) -> (Int32, Int32) {
 
 ///|
 fn scan_wikilink_pipe(
-  data : BytesView,
+  data : StringView,
   start_ix : Int32,
   len : Int32,
 ) -> (Int32, Int32)? {
   let end_ix = (start_ix + len).min(data.length())
   let mut i = start_ix
   while i < end_ix {
-    guard data.unsafe_get(i) != b'|' else { return Some((i + 1, i)) }
+    guard data.unsafe_get(i) != '|' else { return Some((i + 1, i)) }
     i += 1
   }
   None
 }
 
 // note: dest returned is raw, still needs to be unescaped
-// returns (bytes consumed, dest_start, dest_end)
+// returns (code units consumed, dest_start, dest_end)
 
 ///|
 fn scan_link_dest(
-  data : BytesView,
+  data : StringView,
   start_ix : Int32,
   max_next : Int32,
 ) -> (Int32, Int32, Int32)? {
-  let bytes = data.exact_view(start=start_ix)
-  let mut i = scan_ch(bytes, b'<')
+  let view = data.exact_view(start=start_ix)
+  let mut i = scan_ch(view, '<')
 
   if i != 0 {
     // pointy links
-    while i < bytes.length() {
-      let c = bytes.unsafe_get(i)
-      guard !(c == b'\n' || c == b'\r' || c == b'<') else { return None }
-      guard c != b'>' else { return Some((i + 1, start_ix + 1, start_ix + i)) }
-      if c == b'\\' &&
-        i + 1 < bytes.length() &&
-        is_ascii_punctuation(bytes.unsafe_get(i + 1).to_int()) {
+    while i < view.length() {
+      let c = view.unsafe_get(i)
+      guard !(c == '\n' || c == '\r' || c == '<') else { return None }
+      guard c != '>' else { return Some((i + 1, start_ix + 1, start_ix + i)) }
+      if c == '\\' &&
+        i + 1 < view.length() &&
+        is_ascii_punctuation(view.unsafe_get(i + 1).to_int()) {
         i += 1
       }
       i += 1
@@ -501,22 +492,22 @@ fn scan_link_dest(
   } else {
     // non-pointy links
     let mut nest = 0
-    while i < bytes.length() {
-      let c = bytes.unsafe_get(i)
+    while i < view.length() {
+      let c = view.unsafe_get(i)
       if c.to_int() >= 0x00 && c.to_int() <= 0x20 {
         break
       }
-      if c == b'(' {
+      if c == '(' {
         guard nest <= max_next else { return None }
         nest += 1
-      } else if c == b')' {
+      } else if c == ')' {
         if nest == 0 {
           break
         }
         nest -= 1
-      } else if c == b'\\' &&
-        i + 1 < bytes.length() &&
-        is_ascii_punctuation(bytes.unsafe_get(i + 1).to_int()) {
+      } else if c == '\\' &&
+        i + 1 < view.length() &&
+        is_ascii_punctuation(view.unsafe_get(i + 1).to_int()) {
         i += 1
       }
       i += 1
@@ -527,21 +518,15 @@ fn scan_link_dest(
 }
 
 ///|
-/// Returns bytes scanned
-fn scan_attribute_name(data : BytesView) -> Int32? {
+/// Returns code units scanned
+fn scan_attribute_name(data : StringView) -> Int32? {
   guard !data.is_empty() else { return None }
   let c = data.unsafe_get(0)
-  guard c.to_char().is_ascii_alphabetic() || c == b'_' || c == b':' else {
-    None
-  }
+  guard c.is_ascii_alphabetic() || c == '_' || c == ':' else { None }
   Some(
     1 +
     scan_while(data.exact_view(start=1), c => {
-      c.is_ascii_alphanumeric() ||
-      c == b'_' ||
-      c == b'.' ||
-      c == b':' ||
-      c == b'-'
+      c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':' || c == '-'
     }),
   )
 }
@@ -549,43 +534,35 @@ fn scan_attribute_name(data : BytesView) -> Int32? {
 ///|
 /// State shared between attribute-scanning functions.
 priv struct AttrScanState {
-  buffer : Buffer
+  buffer : StringBuilder
   mut last_buf_index : Int32
 }
 
 ///|
-fn attr_state_new() -> AttrScanState {
-  { buffer: Buffer(capacity=0), last_buf_index: 0, }
-}
-
-///|
 /// Scans whitespace and possibly newlines according to the
-/// behavior defined by the newline handler. When bytes are skipped,
-/// all preceding non-skipped bytes are pushed to the buffer.
+/// behavior defined by the newline handler, preserving text between skips.
 fn AttrScanState::scan_whitespace_with_newline_handler(
   self : AttrScanState,
-  data : BytesView,
+  data : StringView,
   i : Int32,
-  newline_handler : ((BytesView) -> Int32)?,
+  newline_handler : ((StringView) -> Int32)?,
 ) -> Int32? {
   let mut i = i
   while i < data.length() {
-    guard data.unsafe_get(i).to_char().is_ascii_whitespace() else {
-      return Some(i)
-    }
-    guard scan_eol(data.exact_view(start=i)) is Some(eol_bytes) else {
+    guard data.unsafe_get(i).is_ascii_whitespace() else { return Some(i) }
+    guard scan_eol(data, start=i) is Some(eol_len) else {
       i += 1
       continue
     }
     guard newline_handler is Some(handler) else { return None }
-    i += eol_bytes
-    let skipped_bytes = handler(data.exact_view(start=i))
-    if skipped_bytes > 0 {
+    i += eol_len
+    let skipped = handler(data.exact_view(start=i))
+    if skipped > 0 {
       let start = self.last_buf_index
-      self.buffer.write_bytesview(data.exact_view(start~, end=i))
-      self.last_buf_index = i + skipped_bytes
+      self.buffer.write_stringview(data.exact_view(start~, end=i))
+      self.last_buf_index = i + skipped
     }
-    i += skipped_bytes
+    i += skipped
   }
 
   Some(i)
@@ -595,23 +572,21 @@ fn AttrScanState::scan_whitespace_with_newline_handler(
 /// Scans whitespace and possible newlines according to the behavior defined
 /// by the newline handler.
 fn scan_whitespace_with_newline_handler_without_buffer(
-  data : BytesView,
+  data : StringView,
   i : Int32,
-  newline_handler : ((BytesView) -> Int32)?,
+  newline_handler : ((StringView) -> Int32)?,
 ) -> Int32? {
   let mut i = i
   while i < data.length() {
-    guard data.unsafe_get(i).to_char().is_ascii_whitespace() else {
-      return Some(i)
-    }
-    guard scan_eol(data.exact_view(start=i)) is Some(eol_bytes) else {
+    guard data.unsafe_get(i).is_ascii_whitespace() else { return Some(i) }
+    guard scan_eol(data, start=i) is Some(eol_len) else {
       i += 1
       continue
     }
     guard newline_handler is Some(handler) else { return None }
-    i += eol_bytes
-    let skipped_bytes = handler(data.exact_view(start=i))
-    i += skipped_bytes
+    i += eol_len
+    let skipped = handler(data.exact_view(start=i))
+    i += skipped
   }
 
   Some(i)
@@ -621,41 +596,41 @@ fn scan_whitespace_with_newline_handler_without_buffer(
 /// Returns the index immediately following the attribute value on success.
 fn AttrScanState::scan_attribute_value(
   self : AttrScanState,
-  data : BytesView,
+  data : StringView,
   i : Int32,
-  newline_handler : ((BytesView) -> Int32)?,
+  newline_handler : ((StringView) -> Int32)?,
 ) -> Int32? {
   let mut i = i
   guard i < data.length() else { return None }
   let c = data.unsafe_get(i)
-  if c == b'"' || c == b'\'' {
+  if c == '"' || c == '\'' {
     let quote = c
     i += 1
     while i < data.length() {
       guard data.unsafe_get(i) != quote else { return Some(i + 1) }
-      guard scan_eol(data.exact_view(start=i)) is Some(eol_bytes) else {
+      guard scan_eol(data, start=i) is Some(eol_len) else {
         i += 1
         continue
       }
       guard newline_handler is Some(handler) else { return None }
-      i += eol_bytes
-      let skipped_bytes = handler(data.exact_view(start=i))
-      if skipped_bytes > 0 {
+      i += eol_len
+      let skipped = handler(data.exact_view(start=i))
+      if skipped > 0 {
         let start = self.last_buf_index
-        self.buffer.write_bytesview(data.exact_view(start~, end=i))
-        self.last_buf_index = i + skipped_bytes
+        self.buffer.write_stringview(data.exact_view(start~, end=i))
+        self.last_buf_index = i + skipped
       }
-      i += skipped_bytes
+      i += skipped
     }
     return None
   } else {
-    let is_special = c == b' ' ||
-      c == b'=' ||
-      c == b'>' ||
-      c == b'<' ||
-      c == b'`' ||
-      c == b'\n' ||
-      c == b'\r'
+    let is_special = c == ' ' ||
+      c == '=' ||
+      c == '>' ||
+      c == '<' ||
+      c == '`' ||
+      c == '\n' ||
+      c == '\r'
     guard !is_special else { return None }
     // unquoted attribute value
     i += scan_attr_value_chars(data.exact_view(start=i))
@@ -668,9 +643,9 @@ fn AttrScanState::scan_attribute_value(
 /// Returns the index immediately following the attribute on success.
 fn AttrScanState::scan_attribute(
   self : AttrScanState,
-  data : BytesView,
+  data : StringView,
   ix : Int32,
-  newline_handler : ((BytesView) -> Int32)?,
+  newline_handler : ((StringView) -> Int32)?,
 ) -> Int32? {
   let mut ix = ix
   guard scan_attribute_name(data.exact_view(start=ix)) is Some(n) else {
@@ -685,7 +660,7 @@ fn AttrScanState::scan_attribute(
     return None
   }
   ix = n
-  if data.length() > ix && data.unsafe_get(ix) == b'=' {
+  if data.length() > ix && data.unsafe_get(ix) == '=' {
     guard self.scan_whitespace_with_newline_handler(
         data, ix_after_attribute, newline_handler,
       )
@@ -711,14 +686,14 @@ fn AttrScanState::scan_attribute(
 }
 
 ///|
-fn scan_attr_value_chars(data : BytesView) -> Int32 {
+fn scan_attr_value_chars(data : StringView) -> Int32 {
   scan_while(data, c => c.is_valid_unquoted_attr_value_char())
 }
 
 ///|
 /// Remove backslash escapes without interpreting HTML character references.
 fn unescape(
-  input : Bytes,
+  view : StringView,
   from : Int32,
   to : Int32,
   is_in_table : Bool,
@@ -726,38 +701,32 @@ fn unescape(
   let result = StringBuilder()
   let mut mark = from
   let mut i = from
-  let bytes = input
   while i < to {
-    let c = bytes.unsafe_get(i)
+    let c = view.unsafe_get(i)
     // Tables are special, because they're parsed as-if the tables
     // were parsed in a discrete pass, changing `\|` to `|`, and then
     // passing the changed string to the inline parser.
     let is_table_double_escape = is_in_table &&
-      c == b'\\' &&
+      c == '\\' &&
       i + 2 < to &&
-      bytes.unsafe_get(i + 1) == b'\\' &&
-      bytes.unsafe_get(i + 2) == b'|'
+      view.unsafe_get(i + 1) == '\\' &&
+      view.unsafe_get(i + 2) == '|'
     if is_table_double_escape {
       // even number of `\`s before pipe
       // odd number is handled in the normal way below
-      write_range(result, bytes, mark, i)
+      write_range(result, view, mark, i)
       mark = i + 2
       i += 3
     } else {
-      let is_escape = c == b'\\' &&
+      let is_escape = c == '\\' &&
         i + 1 < to &&
-        is_ascii_punctuation(bytes.unsafe_get(i + 1).to_int())
+        is_ascii_punctuation(view.unsafe_get(i + 1).to_int())
       if is_escape {
-        write_range(result, bytes, mark, i)
+        write_range(result, view, mark, i)
         mark = i + 1
         i += 2
-      } else if c == b'\r' {
-        write_range(result, bytes, mark, i)
-        i += 1
-        mark = i
-      } else if c == b'\x00' {
-        write_range(result, bytes, mark, i)
-        result.write_string("\u{fffd}")
+      } else if c == '\r' {
+        write_range(result, view, mark, i)
         i += 1
         mark = i
       } else {
@@ -765,58 +734,49 @@ fn unescape(
       }
     }
   }
-  write_range(result, bytes, mark, to)
+  write_range(result, view, mark, to)
   result.to_string()
 }
 
 ///|
 fn write_range(
   buf : StringBuilder,
-  bytes : BytesView,
+  view : StringView,
   from : Int32,
   to : Int32,
 ) -> Unit {
   if to > from {
-    buf.write_stringview(
-      @utf8.decode_lossy(bytes.exact_view(start=from, end=to)).exact_view(),
-    )
+    buf.write_stringview(view.exact_view(start=from, end=to))
   }
 }
 
 ///|
 /// Assumes `data` is preceded by `<`.
-fn starts_html_block_type_6(data : BytesView) -> Bool {
-  let i = scan_ch(data, b'/')
+fn starts_html_block_type_6(data : StringView) -> Bool {
+  let i = scan_ch(data, '/')
   let tail = data.exact_view(start=i)
   let n = scan_while(tail, c => c.is_ascii_alphanumeric())
   guard is_html_tag(tail.exact_view(start=0, end=n)) else { return false }
 
-  // Starting condition says the next byte must be either a space, a tab,
+  // Starting condition says the next character must be either a space, a tab,
   // the end of the line, the string >, or the string />
   let tail = tail.exact_view(start=n)
   tail.is_empty() ||
-  tail.unsafe_get(0) == b' ' ||
-  tail.unsafe_get(0) == b'\t' ||
-  tail.unsafe_get(0) == b'\r' ||
-  tail.unsafe_get(0) == b'\n' ||
-  tail.unsafe_get(0) == b'>' ||
-  (
-    tail.length() >= 2 &&
-    tail.unsafe_get(0) == b'/' &&
-    tail.unsafe_get(1) == b'>'
-  )
+  tail.unsafe_get(0) == ' ' ||
+  tail.unsafe_get(0) == '\t' ||
+  tail.unsafe_get(0) == '\r' ||
+  tail.unsafe_get(0) == '\n' ||
+  tail.unsafe_get(0) == '>' ||
+  (tail.length() >= 2 && tail.unsafe_get(0) == '/' && tail.unsafe_get(1) == '>')
 }
 
 ///|
-fn is_html_tag(tag : BytesView) -> Bool {
+fn is_html_tag(tag : StringView) -> Bool {
   let mut lo = 0
   let mut hi = html_tags().length() - 1
   while lo <= hi {
     let mid = (lo + hi) / 2
-    let cmp = compare_case_insensitive(
-      tag,
-      @utf8.encode(html_tags()[mid]).exact_view(),
-    )
+    let cmp = compare_case_insensitive(tag, html_tags()[mid].exact_view())
     guard cmp != 0 else { return true }
     if cmp < 0 {
       hi = mid - 1
@@ -828,7 +788,7 @@ fn is_html_tag(tag : BytesView) -> Bool {
 }
 
 ///|
-fn compare_case_insensitive(a : BytesView, b : BytesView) -> Int32 {
+fn compare_case_insensitive(a : StringView, b : StringView) -> Int32 {
   let n = a.length().min(b.length())
   let mut i = 0
   while i < n {
@@ -858,7 +818,7 @@ fn html_tags() -> Array[String] {
 ///|
 /// Assumes that `data` starts with `<`.
 /// Returns the index into data directly after the html tag on success.
-fn scan_html_type_7(data : BytesView) -> Int32? {
+fn scan_html_type_7(data : StringView) -> Int32? {
   // Block type html does ! allow for newlines, so we
   // do ! pass a newline handler.
   guard scan_html_block_inner(data, None) is Some((_span, i)) else {
@@ -869,46 +829,42 @@ fn scan_html_type_7(data : BytesView) -> Int32? {
 
 ///|
 /// Assumes that `data` starts with `<`.
-/// Returns the number of bytes scanned and the html in case of success.
-/// When some bytes were skipped, because the html was split over
-/// multiple leafs (e.g. over multiple lines in a blockquote),
-/// the html is returned as a vector of bytes.
+/// Returns the reconstructed tag and its end offset. An empty tag means
+/// no text was skipped and the original slice can be used.
 fn scan_html_block_inner(
-  data : BytesView,
-  newline_handler : ((BytesView) -> Int32)?,
-) -> (Array[Byte], Int32)? {
-  let state = attr_state_new()
+  data : StringView,
+  newline_handler : ((StringView) -> Int32)?,
+) -> (String, Int32)? {
+  let state : AttrScanState = { buffer: StringBuilder(), last_buf_index: 0, }
 
-  let close_tag_bytes = scan_ch(data.exact_view(start=1), b'/')
-  let l = scan_while(data.exact_view(start=1 + close_tag_bytes), c => {
-    c.to_char().is_ascii_alphabetic()
+  let close_slash = scan_ch(data.exact_view(start=1), '/')
+  let l = scan_while(data.exact_view(start=1 + close_slash), c => {
+    c.is_ascii_alphabetic()
   })
   guard l != 0 else { return None }
-  let mut i = 1 + close_tag_bytes + l
+  let mut i = 1 + close_slash + l
   i += scan_while(data.exact_view(start=i), c => c.is_ascii_letterdigitdash())
 
-  if close_tag_bytes == 0 {
+  if close_slash == 0 {
     while true {
       let old_i = i
       while true {
         i += scan_whitespace_no_nl(data.exact_view(start=i))
-        guard scan_eol(data.exact_view(start=i)) is Some(eol_bytes) else {
-          break
-        }
-        guard eol_bytes != 0 else { return None }
+        guard scan_eol(data, start=i) is Some(eol_len) else { break }
+        guard eol_len != 0 else { return None }
         guard newline_handler is Some(handler) else { return None }
-        i += eol_bytes
-        let skipped_bytes = handler(data.exact_view(start=i))
-        if skipped_bytes > 0 {
-          state.buffer.write_bytesview(
+        i += eol_len
+        let skipped = handler(data.exact_view(start=i))
+        if skipped > 0 {
+          state.buffer.write_stringview(
             data.exact_view(start=state.last_buf_index, end=i),
           )
-          i += skipped_bytes
+          i += skipped
           state.last_buf_index = i
         }
       }
       if data.length() > i &&
-        (data.unsafe_get(i) == b'/' || data.unsafe_get(i) == b'>') {
+        (data.unsafe_get(i) == '/' || data.unsafe_get(i) == '>') {
         break
       }
       guard old_i != i else {
@@ -924,61 +880,61 @@ fn scan_html_block_inner(
 
   i += scan_whitespace_no_nl(data.exact_view(start=i))
 
-  if close_tag_bytes == 0 {
-    i += scan_ch(data.exact_view(start=i), b'/')
+  if close_slash == 0 {
+    i += scan_ch(data.exact_view(start=i), '/')
   }
 
-  guard data.length() > i && data.unsafe_get(i) == b'>' else { None }
+  guard data.length() > i && data.unsafe_get(i) == '>' else { None }
   i += 1
-  let buffer = if state.buffer.is_empty() {
-    []
+  let buffer = if state.last_buf_index == 0 {
+    ""
   } else {
-    state.buffer.write_bytesview(
+    state.buffer.write_stringview(
       data.exact_view(start=state.last_buf_index, end=i),
     )
-    state.buffer.to_bytes().to_array()
+    state.buffer.to_string()
   }
   Some((buffer, i))
 }
 
 ///|
-/// Returns (next_byte_offset, uri, type)
+/// Returns (next_offset, uri, type)
 fn scan_autolink(
-  text : BytesView,
+  text : StringView,
   start_ix : Int32,
 ) -> (Int32, String, LinkType)? {
-  guard scan_uri(text, start_ix) is Some((bytes, uri)) else {
+  guard scan_uri(text, start_ix) is Some((end_ix, uri)) else {
     return scan_email(text, start_ix).map(link => {
-      let (bytes, uri) = link
-      (bytes, uri, Email)
+      let (end_ix, uri) = link
+      (end_ix, uri, Email)
     })
   }
-  Some((bytes, uri, Autolink))
+  Some((end_ix, uri, Autolink))
 }
 
 ///|
-/// Returns (next_byte_offset, uri)
-fn scan_uri(text : BytesView, start_ix : Int32) -> (Int32, String)? {
-  let bytes = text.exact_view(start=start_ix)
+/// Returns (next_offset, uri)
+fn scan_uri(text : StringView, start_ix : Int32) -> (Int32, String)? {
+  let view = text.exact_view(start=start_ix)
 
-  // scheme's first byte must be an ascii letter
-  guard !bytes.is_empty() && bytes.unsafe_get(0).to_char().is_ascii_alphabetic() else {
+  // scheme's first character must be an ascii letter
+  guard !view.is_empty() && view.unsafe_get(0).is_ascii_alphabetic() else {
     return None
   }
 
   let mut i = 1
 
-  while i < bytes.length() {
-    let c = bytes.unsafe_get(i)
+  while i < view.length() {
+    let c = view.unsafe_get(i)
     i += 1
     guard c.is_ascii_alphanumeric() ||
-      c == b'.' ||
-      c == b'-' ||
-      c == b'+' ||
-      c == b':' else {
+      c == '.' ||
+      c == '-' ||
+      c == '+' ||
+      c == ':' else {
       return None
     }
-    if c == b':' {
+    if c == ':' {
       break
     }
   }
@@ -987,17 +943,12 @@ fn scan_uri(text : BytesView, start_ix : Int32) -> (Int32, String)? {
   // must be followed by colon
   guard i >= 3 && i <= 33 else { return None }
 
-  while i < bytes.length() {
-    let c = bytes.unsafe_get(i)
-    guard c != b'>' else {
-      return Some(
-        (
-          start_ix + i + 1,
-          @utf8.decode_lossy(text.exact_view(start=start_ix, end=start_ix + i)),
-        ),
-      )
+  while i < view.length() {
+    let c = view.unsafe_get(i)
+    guard c != '>' else {
+      return Some((start_ix + i + 1, view.exact_view(end=i).to_owned()))
     }
-    guard !((c.to_int() >= 0x00 && c.to_int() <= 0x20) || c == b'<') else {
+    guard !((c.to_int() >= 0x00 && c.to_int() <= 0x20) || c == '<') else {
       return None
     }
     i += 1
@@ -1007,41 +958,41 @@ fn scan_uri(text : BytesView, start_ix : Int32) -> (Int32, String)? {
 }
 
 ///|
-/// Returns (next_byte_offset, email)
-fn scan_email(text : BytesView, start_ix : Int32) -> (Int32, String)? {
+/// Returns (next_offset, email)
+fn scan_email(text : StringView, start_ix : Int32) -> (Int32, String)? {
   // using a regex library would be convenient, but doing it by hand is not too bad
-  let bytes = text.exact_view(start=start_ix)
+  let view = text.exact_view(start=start_ix)
   let mut i = 0
 
-  while i < bytes.length() {
-    let c = bytes.unsafe_get(i)
+  while i < view.length() {
+    let c = view.unsafe_get(i)
     i += 1
     if c.is_ascii_alphanumeric() {
       ()
     } else {
-      let is_special = c == b'.' ||
-        c == b'!' ||
-        c == b'#' ||
-        c == b'$' ||
-        c == b'%' ||
-        c == b'&' ||
-        c == b'\'' ||
-        c == b'*' ||
-        c == b'+' ||
-        c == b'/' ||
-        c == b'=' ||
-        c == b'?' ||
-        c == b'^' ||
-        c == b'_' ||
-        c == b'`' ||
-        c == b'{' ||
-        c == b'|' ||
-        c == b'}' ||
-        c == b'~' ||
-        c == b'-'
+      let is_special = c == '.' ||
+        c == '!' ||
+        c == '#' ||
+        c == '$' ||
+        c == '%' ||
+        c == '&' ||
+        c == '\'' ||
+        c == '*' ||
+        c == '+' ||
+        c == '/' ||
+        c == '=' ||
+        c == '?' ||
+        c == '^' ||
+        c == '_' ||
+        c == '`' ||
+        c == '{' ||
+        c == '|' ||
+        c == '}' ||
+        c == '~' ||
+        c == '-'
       if is_special {
         ()
-      } else if c == b'@' && i > 1 {
+      } else if c == '@' && i > 1 {
         break
       } else {
         return None
@@ -1054,13 +1005,13 @@ fn scan_email(text : BytesView, start_ix : Int32) -> (Int32, String)? {
     let label_start_ix = label_ix
     let mut fresh_label = true
 
-    while label_ix < bytes.length() {
-      let c = bytes.unsafe_get(label_ix)
+    while label_ix < view.length() {
+      let c = view.unsafe_get(label_ix)
       if c.is_ascii_alphanumeric() {
         ()
-      } else if c == b'-' && fresh_label {
+      } else if c == '-' && fresh_label {
         return None
-      } else if c == b'-' {
+      } else if c == '-' {
         ()
       } else {
         break
@@ -1069,14 +1020,13 @@ fn scan_email(text : BytesView, start_ix : Int32) -> (Int32, String)? {
       label_ix += 1
     }
 
-    let too_long = label_ix - label_start_ix > 63
-    let ends_in_dash = bytes.unsafe_get(label_ix - 1) == b'-'
-    guard !(label_ix == label_start_ix || too_long || ends_in_dash) else {
+    guard label_ix > label_start_ix &&
+      label_ix - label_start_ix <= 63 &&
+      view.unsafe_get(label_ix - 1) != '-' else {
       return None
     }
 
-    let has_dot = bytes.length() > label_ix &&
-      bytes.unsafe_get(label_ix) == b'.'
+    let has_dot = view.length() > label_ix && view.unsafe_get(label_ix) == '.'
     guard has_dot else {
       i = label_ix
       break
@@ -1084,73 +1034,63 @@ fn scan_email(text : BytesView, start_ix : Int32) -> (Int32, String)? {
     label_ix += 1
   }
 
-  let has_gt = bytes.length() > i && bytes.unsafe_get(i) == b'>'
+  let has_gt = view.length() > i && view.unsafe_get(i) == '>'
   guard has_gt else { return None }
 
-  Some(
-    (
-      start_ix + i + 1,
-      @utf8.decode_lossy(text.exact_view(start=start_ix, end=start_ix + i)),
-    ),
-  )
+  Some((start_ix + i + 1, view.exact_view(end=i).to_owned()))
 }
 
 ///|
 /// Scan comment, declaration, or CDATA section, with initial "<!" already consumed.
-/// Returns byte offset on match.
+/// Returns offset on match.
 fn scan_inline_html_comment(
-  bytes : BytesView,
+  view : StringView,
   ix : Int32,
   scan_guard : HtmlScanGuard,
 ) -> Int32? {
   let mut ix = ix
-  guard ix < bytes.length() else { return None }
-  let c = bytes.unsafe_get(ix)
+  guard ix < view.length() else { return None }
+  let c = view.unsafe_get(ix)
   ix += 1
-  if c == b'-' && ix > scan_guard.comment {
+  if c == '-' && ix > scan_guard.comment {
     // HTML comment needs two hyphens after the !.
-    guard ix < bytes.length() && bytes.unsafe_get(ix) == b'-' else {
-      return None
-    }
+    guard ix < view.length() && view.unsafe_get(ix) == '-' else { return None }
     // Yes, we're intentionally going backwards.
     ix -= 1
 
     while true {
-      guard find_byte(bytes, ix, b'-') is Some(off) else { break }
+      guard find_code_unit(view, ix, '-') is Some(off) else { break }
       ix = off + 1
       scan_guard.comment = ix
-      let is_close = bytes.length() > ix &&
-        bytes.unsafe_get(ix) == b'-' &&
-        bytes.length() > ix + 1 &&
-        bytes.unsafe_get(ix + 1) == b'>'
+      let is_close = view.length() > ix &&
+        view.unsafe_get(ix) == '-' &&
+        view.length() > ix + 1 &&
+        view.unsafe_get(ix + 1) == '>'
       guard !is_close else { return Some(ix + 2) }
     }
     None
   } else {
-    let is_cdata = c == b'[' &&
-      ix < bytes.length() &&
-      ix + 6 <= bytes.length() &&
-      bytes.exact_view(start=ix, end=ix + 6).has_prefix(b"CDATA[".exact_view()) &&
+    let is_cdata = c == '[' &&
+      view.exact_view(start=ix).has_prefix("CDATA[") &&
       ix > scan_guard.cdata
     if is_cdata {
       ix += 6 // "CDATA[".len()
-      ix = find_byte(bytes, ix, b']').unwrap_or(bytes.length())
-      let close_brackets = scan_ch_repeat(bytes.exact_view(start=ix), b']')
+      ix = find_code_unit(view, ix, ']').unwrap_or(view.length())
+      let close_brackets = scan_ch_repeat(view.exact_view(start=ix), ']')
       ix += close_brackets
 
       guard close_brackets != 0 &&
-        bytes.length() > ix &&
-        bytes.unsafe_get(ix) == b'>' else {
+        view.length() > ix &&
+        view.unsafe_get(ix) == '>' else {
         scan_guard.cdata = ix
         None
       }
       Some(ix + 1)
     } else {
-      let is_decl = c.to_char().is_ascii_alphabetic() &&
-        ix > scan_guard.declaration
+      let is_decl = c.is_ascii_alphabetic() && ix > scan_guard.declaration
       guard is_decl else { None }
-      ix = find_byte(bytes, ix, b'>').unwrap_or(bytes.length())
-      guard bytes.length() > ix && bytes.unsafe_get(ix) == b'>' else {
+      ix = find_code_unit(view, ix, '>').unwrap_or(view.length())
+      guard view.length() > ix && view.unsafe_get(ix) == '>' else {
         scan_guard.declaration = ix
         None
       }
@@ -1160,29 +1100,24 @@ fn scan_inline_html_comment(
 }
 
 ///|
-fn find_byte(bytes : BytesView, from : Int32, b : Byte) -> Int32? {
-  let mut i = from
-  while i < bytes.length() {
-    guard bytes.unsafe_get(i) != b else { return Some(i) }
-    i += 1
-  }
-  None
+fn find_code_unit(view : StringView, from : Int32, c : UInt16) -> Int32? {
+  view.exact_view(start=from).find_code_unit(c).map(i => from + i)
 }
 
 ///|
 /// Scan processing directive, with initial "<?" already consumed.
-/// Returns the next byte offset on success.
+/// Returns the next offset on success.
 fn scan_inline_html_processing(
-  bytes : BytesView,
+  view : StringView,
   ix : Int32,
   scan_guard : HtmlScanGuard,
 ) -> Int32? {
   let mut ix = ix
   guard ix > scan_guard.processing else { return None }
   while true {
-    guard find_byte(bytes, ix, b'?') is Some(off) else { break }
+    guard find_code_unit(view, ix, '?') is Some(off) else { break }
     ix = off + 1
-    guard !(bytes.length() > ix && bytes.unsafe_get(ix) == b'>') else {
+    guard !(view.length() > ix && view.unsafe_get(ix) == '>') else {
       return Some(ix + 1)
     }
   }
@@ -1204,43 +1139,4 @@ struct HtmlScanGuard {
 ///|
 fn html_scan_guard_default() -> HtmlScanGuard {
   { cdata: 0, processing: 0, declaration: 0, comment: 0, }
-}
-
-///|
-fn bytes_find_byte(bytes : Bytes, from : Int32, to : Int32, b : Byte) -> Int32? {
-  let mut i = from
-  while i < to {
-    guard bytes.unsafe_get(i) != b else { return Some(i - from) }
-    i += 1
-  }
-  None
-}
-
-///|
-fn bytes_contains_str(
-  bytes : Bytes,
-  from : Int32,
-  to : Int32,
-  needle : String,
-) -> Bool {
-  let nb = @utf8.encode(needle)
-  guard nb.length() != 0 else { return true }
-  let mut i = from
-  while i + nb.length() <= to {
-    guard !bytes.exact_view(start=i, end=i + nb.length()).equal_to_bytes(nb) else {
-      return true
-    }
-    i += 1
-  }
-  false
-}
-
-///|
-fn bytesview_iter_rev_position(bytes : BytesView, f : (Byte) -> Bool) -> Int32? {
-  let mut i = bytes.length()
-  while i > 0 {
-    i -= 1
-    guard !f(bytes.unsafe_get(i)) else { return Some(i + 1) }
-  }
-  None
 }

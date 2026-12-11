@@ -10,28 +10,31 @@ const MATH_BRACE_CONTEXT_MAX_NESTING : Int32 = 25
 ///|
 /// State for the first parsing pass.
 priv struct FirstPass {
-  text : Bytes
+  text : StringView
   tree : Tree[Item]
   mut begin_list_item : Int32?
   mut last_line_blank : Bool
   allocs : Allocations
   options : Options
+  special_ascii : Array[Bool]
   // Math environment brace nesting.
   brace_context_stack : Array[Int32]
   mut brace_context_next : Int32
 }
 
 ///|
-fn run_first_pass(text : Bytes, options : Options) -> (Tree[Item], Allocations) {
-  // This is a very naive heuristic for the number of nodes we'll need.
-  let start_capacity = (128).max(text.length() / 32)
+fn run_first_pass(
+  text : StringView,
+  options : Options,
+) -> (Tree[Item], Allocations) {
   let first_pass = FirstPass::{
     text,
-    tree: tree_with_capacity(start_capacity),
+    tree: Tree::new(),
     begin_list_item: None,
     last_line_blank: false,
-    allocs: allocations_new(),
+    allocs: { refdefs: {}, footdefs: Set([]), },
     options,
+    special_ascii: special_ascii(options),
     brace_context_stack: [],
     brace_context_next: 0,
   }
@@ -54,8 +57,8 @@ fn FirstPass::run(self : FirstPass) -> (Tree[Item], Allocations) {
 /// Returns offset after block.
 fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
   let mut start_ix = start_ix
-  let bytes = self.text
-  let mut line_start = LineStart::new(bytes.exact_view(start=start_ix))
+  let input = self.text
+  let mut line_start = LineStart::new(input.exact_view(start=start_ix))
 
   // math spans and their braces are tracked only within a single block
   self.brace_context_stack.clear()
@@ -86,22 +89,22 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
     }
     if self.options.contains(enable_footnotes()) {
       // Footnote definitions
-      let container_start = start_ix + line_start.bytes_scanned()
-      guard self.parse_footnote(container_start) is Some(bytecount) else { () }
-      start_ix = container_start + bytecount
+      let container_start = start_ix + line_start.offset()
+      guard self.parse_footnote(container_start) is Some(consumed) else { () }
+      start_ix = container_start + consumed
       if self.options.contains(enable_old_footnotes()) {
         // gfm footnotes need indented, but old footnotes don't
-        if scan_blank_line(bytes.exact_view(start=start_ix)) is Some(n) {
+        if scan_blank_line(input.exact_view(start=start_ix)) is Some(n) {
           start_ix += n
         }
       }
-      line_start = LineStart::new(bytes.exact_view(start=start_ix))
+      line_start = LineStart::new(input.exact_view(start=start_ix))
       continue
     }
-    let container_start = start_ix + line_start.bytes_scanned()
+    let container_start = start_ix + line_start.offset()
     match line_start.scan_list_marker_with_indent(outer_indent) {
       Some((ch, index, indent)) => {
-        let after_marker_index = start_ix + line_start.bytes_scanned()
+        let after_marker_index = start_ix + line_start.offset()
         self.continue_list(container_start - outer_indent, ch, index)
         ignore(
           self.tree.append(Item::{
@@ -111,7 +114,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
           }),
         )
         ignore(self.tree.push())
-        if scan_blank_line(bytes.exact_view(start=after_marker_index))
+        if scan_blank_line(input.exact_view(start=after_marker_index))
           is Some(n) {
           self.begin_list_item = Some(after_marker_index + n)
           return after_marker_index + n
@@ -122,13 +125,13 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
           }
           let task_list_marker = Item::{
             start: after_marker_index,
-            end: start_ix + line_start.bytes_scanned(),
+            end: start_ix + line_start.offset(),
             body: TaskListMarker(is_checked),
           }
-          guard scan_blank_line(bytes.exact_view(start=task_list_marker.end))
+          guard scan_blank_line(input.exact_view(start=task_list_marker.end))
             is Some(n) else {
             line_start.scan_all_space()
-            let ix = start_ix + line_start.bytes_scanned()
+            let ix = start_ix + line_start.offset()
             return self.parse_paragraph(ix, Some(task_list_marker))
           }
           ignore(self.tree.append(task_list_marker))
@@ -171,7 +174,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
               self.tree.nodes[cur].item.body = DefinitionListTitle
             _ => ()
           }
-          let after_marker_index = start_ix + line_start.bytes_scanned()
+          let after_marker_index = start_ix + line_start.offset()
           ignore(
             self.tree.append(Item::{
               start: container_start - outer_indent,
@@ -190,7 +193,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
             }
           }
           ignore(self.tree.push())
-          if scan_blank_line(bytes.exact_view(start=after_marker_index))
+          if scan_blank_line(input.exact_view(start=after_marker_index))
             is Some(n) {
             self.begin_list_item = Some(after_marker_index + n)
             return after_marker_index + n
@@ -214,8 +217,8 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
           ignore(self.tree.push())
           if kind is Some(_) {
             // blockquote tag leaves us at the end of the line
-            let ix = start_ix + line_start.bytes_scanned()
-            let lazy_line_start = LineStart::new(bytes.exact_view(start=ix))
+            let ix = start_ix + line_start.offset()
+            let lazy_line_start = LineStart::new(input.exact_view(start=ix))
             let tree_position = lazy_line_start.scan_containers(
               self.tree,
               self.options,
@@ -223,7 +226,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
             let current_container = tree_position == self.tree.spine_len()
             let interrupt = !lazy_line_start.scan_space(4) &&
               self.scan_paragraph_interrupt(
-                bytes.exact_view(start=ix + lazy_line_start.bytes_scanned()),
+                input.exact_view(start=ix + lazy_line_start.offset()),
                 current_container,
                 tree_position,
               )
@@ -236,124 +239,21 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
           }
           continue
         } else {
-          let is_container_fence = self.options.contains(
-              enable_container_extensions(),
-            ) &&
-            scan_ch_repeat(
-              bytes.exact_view(start=start_ix + line_start.bytes_scanned()),
-              b':',
-            ) >
-            2
-          if is_container_fence {
-            let fence_length = scan_while_max(
-              bytes.exact_view(start=start_ix + line_start.bytes_scanned()),
-              c => c == b':',
-              255,
-            )
-            guard self.tree.spine_len() <= 255 else { break }
-            let excess_colons = scan_while(
-              bytes.exact_view(
-                start=start_ix + line_start.bytes_scanned() + fence_length,
-              ),
-              c => c == b':',
-            )
-            let mut kind_start = start_ix +
-              line_start.bytes_scanned() +
-              fence_length +
-              excess_colons
-            kind_start += scan_whitespace_no_nl(
-              bytes.exact_view(start=kind_start),
-            )
-            let kind_length = scan_while(bytes.exact_view(start=kind_start), c => {
-              c.is_ascii_alphanumeric() ||
-              c == b'_' ||
-              c == b'-' ||
-              c == b':' ||
-              c == b'.'
-            })
-            guard kind_length != 0 else { break }
-            let kind = unescape(
-              self.text,
-              kind_start,
-              kind_start + kind_length,
-              self.tree.is_in_table(),
-            )
-            let mut summary_start = kind_start + kind_length
-            summary_start += scan_whitespace_no_nl(
-              bytes.exact_view(start=summary_start),
-            )
-            let line_end = summary_start +
-              scan_nextline(bytes.exact_view(start=summary_start))
-            let summary_end = line_end -
-              scan_rev_while(
-                bytes.exact_view(start=summary_start, end=line_end),
-                c => c.to_char().is_ascii_whitespace(),
-              )
-            let is_spoiler = eq_ignore_ascii_case(
-              @utf8.encode(kind).exact_view(),
-              b"spoiler".exact_view(),
-            )
-            if is_spoiler {
-              let summary = unescape(
-                self.text,
-                summary_start,
-                summary_end,
-                self.tree.is_in_table(),
-              )
-              let summary_cow_ix = self.allocs.allocate_cow(summary)
-              ignore(
-                self.tree.append(Item::{
-                  start: container_start,
-                  end: 0,
-                  body: Container(fence_length, Spoiler, summary_cow_ix),
-                }),
-              )
-            } else {
-              let kind_cow_ix = self.allocs.allocate_cow(kind)
-              ignore(
-                self.tree.append(Item::{
-                  start: container_start,
-                  end: 0,
-                  body: Container(fence_length, Default, kind_cow_ix),
-                }),
-              )
-            }
-            ignore(self.tree.push())
-            return summary_end + 1
-          } else {
-            line_start.restore(save)
-            break
-          }
+          line_start.restore(save)
+          break
         }
       }
     }
   }
 
-  if self.options.contains(enable_container_extensions()) {
-    let spine = self.tree.walk_spine()
-    for idx in 0..<spine.length() {
-      let node_ix = spine[spine.length() - 1 - idx]
-      match self.tree.nodes[node_ix].item.body {
-        Container(length, _, _) =>
-          if line_start.scan_closing_container_extensions_fence(length) {
-            for _ in 0..<(idx + 1) {
-              self.pop(start_ix)
-            }
-            break
-          }
-        _ => break
-      }
-    }
-  }
-  let ix = start_ix + line_start.bytes_scanned()
+  let ix = start_ix + line_start.offset()
 
-  if scan_blank_line(bytes.exact_view(start=ix)) is Some(n) {
+  if scan_blank_line(input.exact_view(start=ix)) is Some(n) {
     guard self.tree.peek_up() is Some(node_ix) else {
       self.last_line_blank = true
       return ix + n
     }
     match self.tree.nodes[node_ix].item.body {
-      Container(_, _, _) => ()
       BlockQuote(_) => ()
       ListItem(_) | DefinitionListDefinition(_) if self.begin_list_item
         is Some(_) => {
@@ -372,15 +272,15 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
   let indent = line_start.scan_space_upto(4)
   guard indent != 4 else {
     line_start.scan_all_space()
-    return self.parse_paragraph(start_ix + line_start.bytes_scanned(), None)
+    return self.parse_paragraph(start_ix + line_start.offset(), None)
   }
 
-  let ix = start_ix + line_start.bytes_scanned()
+  let ix = start_ix + line_start.offset()
 
   // metadata blocks cannot be indented
   if indent == 0 {
     if scan_metadata_block(
-        bytes.exact_view(start=ix),
+        input.exact_view(start=ix),
         self.options.contains(enable_yaml_style_metadata_blocks()),
         self.options.contains(enable_pluses_delimited_metadata_blocks()),
       )
@@ -391,9 +291,9 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
   }
 
   // HTML Blocks
-  if bytes.length() > ix && bytes.unsafe_get(ix) == b'<' {
+  if input.length() > ix && input.unsafe_get(ix) == '<' {
     // Types 1-5 are all detected by one function
-    if get_html_end_tag(bytes.exact_view(start=ix + 1)) is Some(html_end_tag) {
+    if get_html_end_tag(input.exact_view(start=ix + 1)) is Some(html_end_tag) {
       self.finish_list(start_ix)
       return self.parse_html_block_type_1_to_5(
         ix, html_end_tag, remaining_space, indent,
@@ -401,52 +301,52 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
     }
 
     // Detect type 6
-    guard !starts_html_block_type_6(bytes.exact_view(start=ix + 1)) else {
+    guard !starts_html_block_type_6(input.exact_view(start=ix + 1)) else {
       self.finish_list(start_ix)
       return self.parse_html_block_type_6_or_7(ix, remaining_space, indent)
     }
 
     // Detect type 7
-    guard scan_html_type_7(bytes.exact_view(start=ix)) is None else {
+    guard scan_html_type_7(input.exact_view(start=ix)) is None else {
       self.finish_list(start_ix)
       return self.parse_html_block_type_6_or_7(ix, remaining_space, indent)
     }
   }
 
-  if scan_hrule(bytes.exact_view(start=ix)) is Ok(n) {
+  if scan_hrule(input.exact_view(start=ix)) is Ok(n) {
     self.finish_list(start_ix)
     return self.parse_hrule(n, ix)
   }
 
-  if scan_atx_heading(bytes.exact_view(start=ix)) is Some(atx_size) {
+  if scan_atx_heading(input.exact_view(start=ix)) is Some(atx_size) {
     self.finish_list(start_ix)
     return self.parse_atx_heading(ix, atx_size)
   }
 
-  if scan_code_fence(bytes.exact_view(start=ix)) is Some((n, fence_ch)) {
+  if scan_code_fence(input.exact_view(start=ix)) is Some((n, fence_ch)) {
     self.finish_list(start_ix)
     return self.parse_fenced_code_block(ix, indent, fence_ch, n)
   }
 
   // parse refdef
   while true {
-    guard self.parse_refdef_total(start_ix + line_start.bytes_scanned())
-      is Some((bytecount, label, link_def)) else {
+    guard self.parse_refdef_total(start_ix + line_start.offset())
+      is Some((consumed, label, link_def)) else {
       break
     }
     if !self.allocs.refdefs.contains(label) {
       self.allocs.refdefs[label] = link_def
     }
-    let container_start = start_ix + line_start.bytes_scanned()
-    let mut ix = container_start + bytecount
+    let container_start = start_ix + line_start.offset()
+    let mut ix = container_start + consumed
     // Refdefs act as if they were contained within a paragraph
-    if scan_blank_line(bytes.exact_view(start=ix)) is Some(nl) {
+    if scan_blank_line(input.exact_view(start=ix)) is Some(nl) {
       ix += nl
     } else {
       self.finish_list(start_ix)
       return ix
     }
-    guard self.scan_next_line_or_lazy_continuation(bytes.exact_view(start=ix))
+    guard self.scan_next_line_or_lazy_continuation(input.exact_view(start=ix))
       is Some(lazy_line_start) else {
       self.finish_list(start_ix)
       return ix
@@ -455,7 +355,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
     start_ix = ix
   }
 
-  let ix = start_ix + line_start.bytes_scanned()
+  let ix = start_ix + line_start.offset()
 
   self.parse_paragraph(ix, None)
 }

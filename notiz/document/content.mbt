@@ -1,6 +1,7 @@
 ///|
 /// Content prepared for rendering. Paragraphs and inline runs are produced by
 /// `organize`; the parser's tree remains unchanged.
+#derive(Eq, Debug)
 pub(all) enum Node {
   Text(String)
   Strong(Array[Node])
@@ -22,7 +23,7 @@ pub(all) enum Node {
   Table(TableRow, Array[TableRow], Array[@parsing.TableAlignment])
   FootnoteDef(String, Array[Node])
   Element(Element)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Node with Eq::{equal, not_equal}
@@ -31,9 +32,10 @@ pub extend Node with Eq::{equal, not_equal}
 pub extend Node with Debug::{to_repr}
 
 ///|
+#derive(Eq, Debug)
 pub(all) struct TableRow {
   cells : Array[Array[Node]]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend TableRow with Eq::{equal, not_equal}
@@ -42,11 +44,12 @@ pub extend TableRow with Eq::{equal, not_equal}
 pub extend TableRow with Debug::{to_repr}
 
 ///|
+#derive(Eq, Debug)
 pub(all) struct ListItem {
   checked : Bool?
   content : Array[Node]
   children : Array[Node]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend ListItem with Eq::{equal, not_equal}
@@ -56,13 +59,14 @@ pub extend ListItem with Debug::{to_repr}
 
 ///|
 /// Argument values with content and nested calls already organized.
+#derive(Eq, Debug)
 pub(all) enum Value {
   Text(String)
   Integer(Int32)
   Content(Array[Node])
   Call(Array[Node])
   Comment(String)
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Value with Eq::{equal, not_equal}
@@ -71,6 +75,7 @@ pub extend Value with Eq::{equal, not_equal}
 pub extend Value with Debug::{to_repr}
 
 ///|
+#derive(Eq, Debug)
 pub(all) struct Element {
   tag : String
   /// Content arguments are consumed into `content`; other arguments stay here.
@@ -78,7 +83,7 @@ pub(all) struct Element {
   named : Map[String, Value]
   /// Positional content arguments, concatenated before paragraph organization.
   content : Array[Node]
-} derive(Eq, Debug)
+}
 
 ///|
 pub extend Element with Eq::{equal, not_equal}

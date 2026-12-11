@@ -7,8 +7,7 @@ fn inline_first_char(inline : @document.Node) -> Char? {
     Text(text) => text.iter().next()
     Strong(inlines) | Emph(inlines) | InlineRun(inlines) =>
       array_first_char(inlines)
-    Element(element) if inline.is_inline() =>
-      array_first_char(element.content)
+    Element(element) if inline.is_inline() => array_first_char(element.content)
     _ => None
   }
 }
@@ -24,8 +23,7 @@ fn inline_last_char(inline : @document.Node) -> Char? {
     Text(text) => text.iter().last()
     Strong(inlines) | Emph(inlines) | InlineRun(inlines) =>
       array_last_char(inlines)
-    Element(element) if inline.is_inline() =>
-      array_last_char(element.content)
+    Element(element) if inline.is_inline() => array_last_char(element.content)
     _ => None
   }
 }

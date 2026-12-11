@@ -3,7 +3,6 @@ import {
   "kokic/notiz/document",
   "kokic/katex-parser" @katex,
   "kokic/katex-parser/unicode",
-  "kokic/dulox/eval",
   "kokic/katex-parser/mathml",
   "kokic/dulox/backend/canonical",
   "kokic/cmark",

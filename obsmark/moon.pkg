@@ -1,7 +1,6 @@
 import {
   "moonbitlang/core/argparse",
   "moonbitlang/core/string",
-  "moonbitlang/async",
   "moonbitlang/async/fs",
   "kokic/notiz",
   "kokic/notiz/backend",

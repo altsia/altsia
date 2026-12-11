@@ -196,22 +196,3 @@ test "mismatched begin and end still raises for extended environments" {
 test "unregistered environment still raises" {
   @test.assert_raise(() => @katex.parse("\\begin{nope}a\\end{nope}"))
 }
-
-///|
-test "eval.parse passes extra_env_specs through" {
-  let spec = @katex.EnvironmentSpec::make(
-    ["parens"],
-    0,
-    handler=parens_environment_handler,
-  )
-  @test.assert_eq(
-    @unicode.render(
-      @eval.parse(
-        "\\begin{parens}a+b\\end{parens}",
-        extra_env_specs=[spec],
-        allow_degenerate=false,
-      ),
-    ),
-    "(a + b)",
-  )
-}

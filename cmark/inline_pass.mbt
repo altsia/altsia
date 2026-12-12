@@ -3,10 +3,10 @@
 
 ///|
 /// Handle inline markup.
-fn Parser::handle_inline(self : Parser) -> Unit raise SyntaxError {
+fn Parser::handle_inline(self : Parser) -> Unit {
   self.handle_inline_pass1()
   self.handle_decorations_and_hard_break()
-  self.handle_flat_emphasis()
+  self.handle_emphasis()
 }
 
 ///|

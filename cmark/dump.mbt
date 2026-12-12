@@ -4,10 +4,7 @@
 
 ///|
 /// Parses `source` and returns a line-per-event canonical dump.
-pub fn event_dump(
-  source : String,
-  options : Options,
-) -> String raise SyntaxError {
+pub fn event_dump(source : String, options : Options) -> String {
   let events = parse(source, options)
   let parts = events.map(dump_event)
   parts.join("\n")

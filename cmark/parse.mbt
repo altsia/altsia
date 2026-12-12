@@ -15,7 +15,6 @@ pub struct Parser {
   tree : Tree[Item]
   allocs : Allocations
   html_scan_guard : HtmlScanGuard
-  mut failed : Bool
   // https://github.com/pulldown-cmark/pulldown-cmark/issues/844
   mut link_ref_expansion_limit : Int32
   // used by inline passes
@@ -27,10 +26,7 @@ pub struct Parser {
 }
 
 ///|
-pub fn parse(
-  source : String,
-  options : Options,
-) -> Array[Event] raise SyntaxError {
+pub fn parse(source : String, options : Options) -> Array[Event] {
   let parser = new_parser(source, options)
   let events : Array[Event] = []
   while true {
@@ -53,7 +49,6 @@ pub fn new_parser(source : String, options : Options) -> Parser {
     tree,
     allocs,
     html_scan_guard: html_scan_guard_default(),
-    failed: false,
     link_ref_expansion_limit: text.length().max(100_000),
     inline_stack: [],
     link_stack: LinkStack::new(),
@@ -65,7 +60,7 @@ pub fn new_parser(source : String, options : Options) -> Parser {
 
 ///|
 /// Returns the next event, or `None` when the document is exhausted.
-pub fn Parser::next_event(self : Parser) -> Event? raise SyntaxError {
+pub fn Parser::next_event(self : Parser) -> Event? {
   self.next_event_range().map(ev => ev.0)
 }
 
@@ -73,8 +68,7 @@ pub fn Parser::next_event(self : Parser) -> Event? raise SyntaxError {
 /// Returns the next event and its half-open UTF-16 range in the source string.
 pub fn Parser::next_event_range(
   self : Parser,
-) -> (Event, Int32, Int32)? raise SyntaxError {
-  guard !self.failed else { return None }
+) -> (Event, Int32, Int32)? {
   while true {
     if self.tree.cur() is Some(ix) {
       if self.tree.nodes[ix].item.body is TightParagraph {
@@ -82,10 +76,6 @@ pub fn Parser::next_event_range(
         continue
       }
       if item_body_is_maybe_inline(self.tree.nodes[ix].item.body) {
-        errdefer {
-          self.failed = true
-          self.tree.release_nodes()
-        }
         self.handle_inline()
       }
       let item = self.tree.nodes[ix].item

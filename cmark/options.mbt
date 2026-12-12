@@ -12,6 +12,23 @@ pub fn Options::empty() -> Options {
 }
 
 ///|
+pub fn Options::kfc() -> Options {
+  let options = Options::empty()
+  options.insert(enable_tables())
+  options.insert(enable_footnotes())
+  options.insert(enable_strikethrough())
+  options.insert(enable_tasklists())
+  options.insert(enable_heading_attributes())
+  options.insert(enable_yaml_style_metadata_blocks())
+  options.insert(enable_pluses_delimited_metadata_blocks())
+  options.insert(enable_math(Both))
+  options.insert(enable_gfm())
+  options.insert(enable_definition_list())
+  options.insert(enable_wikilinks())
+  options
+}
+
+///|
 pub fn Options::insert(self : Options, other : Options) -> Unit {
   self.flags = self.flags | other.flags
 }

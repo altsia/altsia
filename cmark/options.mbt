@@ -74,11 +74,7 @@ pub fn enable_pluses_delimited_metadata_blocks() -> Options {
   { flags: 1 << 8, }
 }
 
-///|
-/// Enables the old (hoedown-style) footnote syntax. Implies `enable_footnotes`.
-pub fn enable_old_footnotes() -> Options {
-  { flags: (1 << 9) | (1 << 2), }
-}
+// Bit 9 is reserved for ABI compatibility.
 
 ///|
 pub(all) enum MathStyle {
@@ -118,10 +114,4 @@ pub fn enable_definition_list() -> Options {
 /// Enables Obsidian-style wikilinks.
 pub fn enable_wikilinks() -> Options {
   { flags: 1 << 15, }
-}
-
-///|
-/// True when GFM-style footnotes are enabled (and old footnotes are not).
-fn Options::options_has_gfm_footnotes(self : Options) -> Bool {
-  self.contains(enable_footnotes()) && !self.contains(enable_old_footnotes())
 }

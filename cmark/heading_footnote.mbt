@@ -98,31 +98,11 @@ fn FirstPass::parse_atx_heading(
 fn FirstPass::parse_footnote(self : FirstPass, start : Int32) -> Int32? {
   let input = self.text.exact_view(start~)
   guard input.has_prefix("[^".exact_view()) else { return None }
-  let (i, label) = if self.options.options_has_gfm_footnotes() {
-    // GitHub doesn't allow footnote definition labels to contain line breaks.
-    guard scan_link_label_rest(
-        self.text,
-        start + 2,
-        None,
-        self.tree.is_in_table(),
-      )
-      is Some((n, label)) else {
-      return None
-    }
-    (n, label)
-  } else {
-    guard self.parse_refdef_label(start + 2) is Some((n, label)) else {
-      return None
-    }
-    (n, label)
-  }
-  let mut i = i
-  guard !(self.options.options_has_gfm_footnotes() && label.contains("\n")) else {
-    // GitHub doesn't allow footnote definition labels to contain line breaks,
-    // even if they're escaped.
+  guard scan_link_label_rest(input, 2, None, self.tree.is_in_table())
+    is Some((length, label)) else {
     return None
   }
-  i += 2
+  let mut i = length + 2
   guard input.length() > i && input.unsafe_get(i) == ':' else { return None }
   i += 1
   self.finish_list(start)
@@ -134,9 +114,7 @@ fn FirstPass::parse_footnote(self : FirstPass, start : Int32) -> Int32? {
       self.pop(start)
     }
   }
-  if self.options.options_has_gfm_footnotes() {
-    i += scan_whitespace_no_nl(input.exact_view(start=i))
-  }
+  i += scan_whitespace_no_nl(input.exact_view(start=i))
   self.allocs.footdefs.insert(label)
   ignore(
     self.tree.append(Item::{
@@ -160,7 +138,7 @@ fn FirstPass::parse_refdef_label(
     start,
     Some((input : StringView) => {
       let line_start = LineStart::new(input)
-      let tree_position = line_start.scan_containers(self.tree, self.options)
+      let tree_position = line_start.scan_containers(self.tree)
       let current_container = tree_position == self.tree.spine_len()
       guard !line_start.scan_space(4) else { return Some(line_start.offset()) }
       let offset = line_start.offset()
@@ -213,7 +191,7 @@ fn FirstPass::scan_refdef_space(
     newlines += 1
     guard newlines <= 1 else { return None }
     let line_start = LineStart::new(input.exact_view(start=i))
-    let tree_position = line_start.scan_containers(self.tree, self.options)
+    let tree_position = line_start.scan_containers(self.tree)
     let current_container = tree_position == self.tree.spine_len()
     if !line_start.scan_space(4) {
       let suffix = input.exact_view(start=i + line_start.offset())
@@ -262,7 +240,7 @@ fn FirstPass::scan_refdef_title(
         consumed += 1
       }
       let line_start = LineStart::new(text.exact_view(start=consumed))
-      let tree_position = line_start.scan_containers(self.tree, self.options)
+      let tree_position = line_start.scan_containers(self.tree)
       let current_container = tree_position == self.tree.spine_len()
       if !line_start.scan_space(4) {
         let suffix = text.exact_view(start=consumed + line_start.offset())
@@ -397,8 +375,7 @@ fn FirstPass::scan_paragraph_interrupt(
   guard next_line_ix != 0 else { return false }
 
   let line_start = LineStart::new(input.exact_view(start=next_line_ix))
-  guard line_start.scan_containers(self.tree, self.options) ==
-    self.tree.spine_len() else {
+  guard line_start.scan_containers(self.tree) == self.tree.spine_len() else {
     return false
   }
   let table_head_ix = next_line_ix + line_start.offset()

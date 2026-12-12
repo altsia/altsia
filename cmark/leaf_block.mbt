@@ -25,7 +25,7 @@ fn FirstPass::parse_html_block_type_1_to_5(
     self.append_html_line(remaining_space.max(indent), line_start_ix, ix)
 
     let line_start = LineStart::new(input.exact_view(start=ix))
-    let n_containers = line_start.scan_containers(self.tree, self.options)
+    let n_containers = line_start.scan_containers(self.tree)
     guard n_containers >= self.tree.spine_len() else {
       end_ix = ix
       break
@@ -72,7 +72,7 @@ fn FirstPass::parse_html_block_type_6_or_7(
     self.append_html_line(remaining_space.max(indent), line_start_ix, ix)
 
     let line_start = LineStart::new(input.exact_view(start=ix))
-    let n_containers = line_start.scan_containers(self.tree, self.options)
+    let n_containers = line_start.scan_containers(self.tree)
     let at_eol = line_start.is_at_eol()
     guard n_containers >= self.tree.spine_len() && !at_eol else {
       end_ix = ix
@@ -126,7 +126,7 @@ fn FirstPass::parse_fenced_code_block(
   ignore(self.tree.push())
   while true {
     let line_start = LineStart::new(input.exact_view(start=ix))
-    let n_containers = line_start.scan_containers(self.tree, self.options)
+    let n_containers = line_start.scan_containers(self.tree)
     guard n_containers >= self.tree.spine_len() else {
       // this line will get parsed again as not being part of the code
       self.pop(ix)
@@ -185,7 +185,7 @@ fn FirstPass::parse_metadata_block(
   ignore(self.tree.push())
   while true {
     let line_start = LineStart::new(input.exact_view(start=ix))
-    let n_containers = line_start.scan_containers(self.tree, self.options)
+    let n_containers = line_start.scan_containers(self.tree)
     guard n_containers >= self.tree.spine_len() else { break }
     let (indent, _) = calc_indent(input.exact_view(start=ix), 4)
     if indent == 0 {

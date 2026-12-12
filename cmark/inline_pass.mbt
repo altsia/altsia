@@ -355,10 +355,8 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
             // see if it's a footnote reference
             guard label is Some(label) else { () }
             match label {
-              (ReferenceLabel::Footnote(l), end) => {
-                let should_emit = !self.options.options_has_gfm_footnotes() ||
-                  self.allocs.footdefs.contains(l)
-                if should_emit {
+              (ReferenceLabel::Footnote(l), end) =>
+                if self.allocs.footdefs.contains(l) {
                   let footnote_ix = if tos.ty is Image {
                     self.tree.nodes[tos.node].next = Some(cur_ix)
                     self.tree.nodes[tos.node].child = None
@@ -380,7 +378,6 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
                   self.link_stack.clear()
                   continue
                 }
-              }
               (ReferenceLabel::Link(link_label), end) =>
                 if self.resolve_reference(link_label, link_type) is Some(link) {
                   self.tree.nodes[tos.node].item.body = if tos.ty is Image {
@@ -498,21 +495,14 @@ fn scan_link_label(
     text.unsafe_get(1) == '^' &&
     text.unsafe_get(2) != ']'
   if is_footnote {
-    let handler : ((StringView) -> Int32?)? = if options.options_has_gfm_footnotes() {
-      None
-    } else {
-      Some((tail : StringView) => {
-        Some(skip_container_prefixes(tree, tail, options))
-      })
-    }
-    guard scan_link_label_rest(text, 2, handler, tree.is_in_table())
+    guard scan_link_label_rest(text, 2, None, tree.is_in_table())
       is Some((length, label)) else {
       ()
     }
     return Some((length + 2, ReferenceLabel::Footnote(label)))
   }
   let handler : ((StringView) -> Int32?)? = Some((tail : StringView) => {
-    Some(skip_container_prefixes(tree, tail, options))
+    Some(skip_container_prefixes(tree, tail))
   })
   scan_link_label_rest(text, 1, handler, tree.is_in_table()).map(result => {
     let (length, label) = result

@@ -64,19 +64,9 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
   self.brace_context_stack.clear()
   self.brace_context_next = 0
 
-  let i = line_start.scan_containers(self.tree, self.options)
+  let i = line_start.scan_containers(self.tree)
   for _ in i..<self.tree.spine_len() {
     self.pop(start_ix)
-  }
-
-  if self.options.contains(enable_old_footnotes()) {
-    // finish footnote if it's still open and was preceded by blank line
-    guard self.tree.peek_up() is Some(node_ix) else { () }
-    let is_footnote = self.tree.nodes[node_ix].item.body
-      is FootnoteDefinition(_)
-    if is_footnote && self.last_line_blank {
-      self.pop(start_ix)
-    }
   }
 
   // Process new containers
@@ -92,12 +82,6 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
       let container_start = start_ix + line_start.offset()
       guard self.parse_footnote(container_start) is Some(consumed) else { () }
       start_ix = container_start + consumed
-      if self.options.contains(enable_old_footnotes()) {
-        // gfm footnotes need indented, but old footnotes don't
-        if scan_blank_line(input.exact_view(start=start_ix)) is Some(n) {
-          start_ix += n
-        }
-      }
       line_start = LineStart::new(input.exact_view(start=start_ix))
       continue
     }
@@ -219,10 +203,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
             // blockquote tag leaves us at the end of the line
             let ix = start_ix + line_start.offset()
             let lazy_line_start = LineStart::new(input.exact_view(start=ix))
-            let tree_position = lazy_line_start.scan_containers(
-              self.tree,
-              self.options,
-            )
+            let tree_position = lazy_line_start.scan_containers(self.tree)
             let current_container = tree_position == self.tree.spine_len()
             let interrupt = !lazy_line_start.scan_space(4) &&
               self.scan_paragraph_interrupt(

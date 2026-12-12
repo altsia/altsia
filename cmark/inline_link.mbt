@@ -54,11 +54,7 @@ fn Parser::scan_separator(
   })
   if scan_eol(underlying.exact_view(start=i)) is Some(bl) {
     i += bl
-    i += skip_container_prefixes(
-      self.tree,
-      underlying.exact_view(start=i),
-      self.options,
-    )
+    i += skip_container_prefixes(self.tree, underlying.exact_view(start=i))
   }
   i += scan_while(underlying.exact_view(start=i), c => {
     c.is_ascii_whitespace_no_nl()
@@ -178,7 +174,6 @@ fn Parser::finish_math_span(
       ix += skip_container_prefixes(
         self.tree,
         spanned_text.exact_view(start=ix),
-        self.options,
       )
       start_ix = ix
     } else {
@@ -240,7 +235,6 @@ fn Parser::make_code_span(
       ix += skip_container_prefixes(
         self.tree,
         spanned_text.exact_view(start=ix),
-        self.options,
       )
       start_ix = ix
     } else {
@@ -310,9 +304,7 @@ fn Parser::scan_inline_html(
     scan_html_block_inner(
       // Subtract 1 to include the < character
       text.exact_view(start=ix - 1),
-      Some((text : StringView) => {
-        skip_container_prefixes(self.tree, text, self.options)
-      }),
+      Some((text : StringView) => skip_container_prefixes(self.tree, text)),
     ).map(result => {
       let (span, i) = result
       (span, i + ix - 1)
@@ -347,15 +339,9 @@ fn Parser::resolve_reference(
 }
 
 ///|
-/// Skips forward within a block to a node which spans (ends inclusive) the given
-/// index into the source.
-fn skip_container_prefixes(
-  tree : Tree[Item],
-  text : StringView,
-  options : Options,
-) -> Int32 {
+fn skip_container_prefixes(tree : Tree[Item], text : StringView) -> Int32 {
   let line_start = LineStart::new(text)
-  ignore(line_start.scan_containers(tree, options))
+  ignore(line_start.scan_containers(tree))
   line_start.offset()
 }
 

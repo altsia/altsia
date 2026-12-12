@@ -37,8 +37,7 @@ fn FirstPass::handle_special_ascii(
         // check if we may be parsing a table
         let next_line_ix = ix + eol_len
         let line_start = LineStart::new(input.exact_view(start=next_line_ix))
-        if line_start.scan_containers(self.tree, self.options) ==
-          self.tree.spine_len() {
+        if line_start.scan_containers(self.tree) == self.tree.spine_len() {
           let table_head_ix = next_line_ix + line_start.offset()
           let (separator_len, alignment) = scan_table_head(
             input.exact_view(start=table_head_ix),

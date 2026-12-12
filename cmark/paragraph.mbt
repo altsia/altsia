@@ -20,7 +20,7 @@ fn FirstPass::scan_next_line_or_lazy_continuation(
   text : StringView,
 ) -> LineStart? {
   let line_start = LineStart::new(text)
-  let tree_position = line_start.scan_containers(self.tree, self.options)
+  let tree_position = line_start.scan_containers(self.tree)
   let current_container = tree_position == self.tree.spine_len()
   let interrupted = !line_start.scan_space(4) &&
     self.scan_paragraph_interrupt(
@@ -150,7 +150,7 @@ fn FirstPass::parse_table_row(
   let mut ix = ix
   let input = self.text
   let line_start = LineStart::new(input.exact_view(start=ix))
-  let tree_position = line_start.scan_containers(self.tree, self.options)
+  let tree_position = line_start.scan_containers(self.tree)
   let current_container = tree_position == self.tree.spine_len()
   guard current_container else { return None }
   line_start.scan_all_space()
@@ -234,7 +234,7 @@ fn FirstPass::parse_paragraph(
 
     ix = next_ix
     let line_start = LineStart::new(input.exact_view(start=ix))
-    let tree_position = line_start.scan_containers(self.tree, self.options)
+    let tree_position = line_start.scan_containers(self.tree)
     let current_container = tree_position == self.tree.spine_len()
 
     let trailing_backslash_pos = if brk is Some(brk_item) &&

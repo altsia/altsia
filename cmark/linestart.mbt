@@ -313,11 +313,7 @@ fn LineStart::remaining_space(self : LineStart) -> Int32 {
 
 ///|
 /// Returns number of containers scanned.
-fn LineStart::scan_containers(
-  self : LineStart,
-  tree : Tree[Item],
-  options : Options,
-) -> Int32 {
+fn LineStart::scan_containers(self : LineStart, tree : Tree[Item]) -> Int32 {
   let mut i = 0
   for node_ix in tree.spine {
     let body = tree.nodes[node_ix].item.body
@@ -337,7 +333,7 @@ fn LineStart::scan_containers(
           break
         }
       }
-      FootnoteDefinition(_) if options.options_has_gfm_footnotes() => {
+      FootnoteDefinition(_) => {
         let save = self.clone()
         if !self.scan_space(4) && !self.is_at_eol() {
           self.restore(save)

@@ -5,12 +5,11 @@
 type InlineStack = Array[(Int32, Int32)]
 
 ///|
-fn EmphasisMarker::delimiter(self : EmphasisMarker, count : Int32) -> String {
-  let marker = match self {
-    Asterisk => "*"
-    Underscore => "_"
+fn EmphasisMarker::strong_delimiter(self : EmphasisMarker) -> String {
+  match self {
+    Asterisk => "**"
+    Underscore => "__"
   }
-  String::repeat(marker, count)
 }
 
 ///|
@@ -216,7 +215,10 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
 
 ///|
 fn Parser::handle_flat_emphasis(self : Parser) -> Unit raise SyntaxError {
-  let mut open : (Int32, EmphasisMarker, Int32)? = None
+  let mut strong : (Int32, EmphasisMarker)? = None
+  let mut star : Int32? = None
+  let mut underscore : Int32? = None
+  let mut last_pair : (Int32, Int32)? = None
   let mut cur = self.tree.cur()
   let mut prev : Int32? = None
   while cur is Some(ix) {
@@ -226,38 +228,71 @@ fn Parser::handle_flat_emphasis(self : Parser) -> Unit raise SyntaxError {
       guard count <= 2 else {
         raise SyntaxError::InvalidEmphasisRun(item.start, item.end)
       }
-      if open is Some((opening, expected, n)) {
-        guard expected == marker && n == count else {
-          raise SyntaxError::MismatchedEmphasis(
-            item.start,
-            item.end,
-            expected=expected.delimiter(n),
-            found=marker.delimiter(count),
-          )
+      let opening = if count == 2 {
+        if strong is Some((opening, expected)) {
+          guard expected == marker else {
+            raise SyntaxError::MismatchedEmphasis(
+              item.start,
+              item.end,
+              expected=expected.strong_delimiter(),
+              found=marker.strong_delimiter(),
+            )
+          }
+          strong = None
+          Some(opening)
+        } else {
+          strong = Some((ix, marker))
+          None
         }
+      } else if strong is Some(_) {
+        // Resolve single markers in the Strong node's own inline scope.
+        None
+      } else {
+        item.body = Text
+        let pending = if marker == Asterisk { star } else { underscore }
+        if pending is None {
+          if marker == Asterisk {
+            star = Some(ix)
+          } else {
+            underscore = Some(ix)
+          }
+        }
+        pending
+      }
+      if opening is Some(opening) {
         let opener = self.tree.nodes[opening]
+        let start = opener.item.start
+        if self.tree.spine.any(i => {
+            self.tree.nodes[i].item.body is (Emphasis | Strong)
+          }) {
+          raise SyntaxError::NestedEmphasis(start, start + count)
+        }
+        if last_pair is Some((inner, end)) && inner > start {
+          raise SyntaxError::NestedEmphasis(inner, end)
+        }
+        last_pair = Some((start, start + count))
+        // A pending marker inside this pair cannot close outside it.
+        if star is Some(i) && self.tree.nodes[i].item.start >= start {
+          star = None
+        }
+        if underscore is Some(i) && self.tree.nodes[i].item.start >= start {
+          underscore = None
+        }
         let child = opener.next
         self.tree.nodes[prev.unwrap()].next = None
         opener.item.body = if count == 2 { Strong } else { Emphasis }
         opener.item.end = item.end
         opener.child = child
         opener.next = node.next
-        open = None
         prev = Some(opening)
         cur = node.next
         continue
       }
-      if self.tree.spine.any(i => {
-          self.tree.nodes[i].item.body is (Emphasis | Strong)
-        }) {
-        raise SyntaxError::NestedEmphasis(item.start, item.end)
-      }
-      open = Some((ix, marker, count))
     }
     prev = cur
     cur = node.next
   }
-  if open is Some((ix, _, _)) {
+  if strong is Some((ix, _)) {
     let item = self.tree.nodes[ix].item
     raise SyntaxError::UnclosedEmphasis(item.start, item.end)
   }

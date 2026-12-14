@@ -66,16 +66,14 @@ pub fn Parser::next_event(self : Parser) -> Event? {
 
 ///|
 /// Returns the next event and its half-open UTF-16 range in the source string.
-pub fn Parser::next_event_range(
-  self : Parser,
-) -> (Event, Int32, Int32)? {
+pub fn Parser::next_event_range(self : Parser) -> (Event, Int32, Int32)? {
   while true {
     if self.tree.cur() is Some(ix) {
       if self.tree.nodes[ix].item.body is TightParagraph {
         ignore(self.tree.push())
         continue
       }
-      if item_body_is_maybe_inline(self.tree.nodes[ix].item.body) {
+      if self.tree.nodes[ix].item.body.is_maybe_inline() {
         self.handle_inline()
       }
       let item = self.tree.nodes[ix].item
@@ -119,7 +117,7 @@ fn body_to_tag_end(body : ItemBody) -> TagEnd {
     FencedCodeBlock(_) => TagEnd::CodeBlock
     BlockQuote(kind) => TagEnd::BlockQuote(kind)
     HtmlBlock => TagEnd::HtmlBlock
-    List(_, c, _) => TagEnd::List(c == '.' || c == ')')
+    List(_, marker) => TagEnd::List(marker.start is Some(_))
     ListItem(_) => TagEnd::Item
     TableHead => TagEnd::TableHead
     TableCell => TagEnd::TableCell
@@ -168,12 +166,7 @@ fn item_to_event(item : Item, text : StringView) -> Event {
     Heading(level, None) => Tag::Heading(level~, id=None, classes=[], attrs=[])
     FencedCodeBlock(info) => Tag::CodeBlock(info)
     BlockQuote(kind) => Tag::BlockQuote(kind)
-    List(_, c, listitem_start) =>
-      if c == '.' || c == ')' {
-        Tag::List(Some(listitem_start))
-      } else {
-        Tag::List(None)
-      }
+    List(_, marker) => Tag::List(marker.start)
     ListItem(_) => Tag::Item
     TableHead => Tag::TableHead
     TableCell => Tag::TableCell

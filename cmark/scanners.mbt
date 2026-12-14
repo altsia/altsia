@@ -34,16 +34,7 @@ fn UInt16::is_ascii_letterdigitdash(c : UInt16) -> Bool {
 
 ///|
 fn UInt16::is_valid_unquoted_attr_value_char(c : UInt16) -> Bool {
-  let b = c.to_int()
-  b != 0x27 &&
-  b != 0x22 &&
-  b != 0x20 &&
-  b != 0x3d &&
-  b != 0x3e &&
-  b != 0x3c &&
-  b != 0x60 &&
-  b != 0x0a &&
-  b != 0x0d
+  !(c is ('\'' | '"' | ' ' | '=' | '>' | '<' | '`' | '\n' | '\r'))
 }
 
 ///|
@@ -90,15 +81,11 @@ fn scan_whitespace_no_nl(data : StringView) -> Int32 {
 ///|
 fn scan_eol(view : StringView, start~ : Int32 = 0) -> Int32? {
   guard start < view.length() else { return Some(0) }
-  let c = view.unsafe_get(start)
-  guard c != '\n' else { return Some(1) }
-  guard c != '\r' else {
-    if start + 1 < view.length() && view.unsafe_get(start + 1) == '\n' {
-      return Some(2)
-    }
-    return Some(1)
+  match view[start:] {
+    ['\r', '\n', ..] => Some(2)
+    ['\r' | '\n', ..] => Some(1)
+    _ => None
   }
-  None
 }
 
 ///|
@@ -109,24 +96,15 @@ fn scan_blank_line(view : StringView) -> Int32? {
 
 ///|
 fn scan_nextline(view : StringView) -> Int32 {
-  // Per CommonMark, a line ending is LF, CRLF, or a lone CR.
-  let mut i = 0
-  while i < view.length() {
-    let c = view.unsafe_get(i)
-    guard c != '\n' else { return i + 1 }
-    if c == '\r' {
-      guard !(view.length() > i + 1 && view.unsafe_get(i + 1) == '\n') else {
-        return i + 2
-      }
-      return i + 1
-    }
-    i += 1
-  }
-  view.length()
+  let i = scan_while(view, c => c != '\r' && c != '\n')
+  i + scan_eol(view, start=i).unwrap_or(0)
 }
 
-// return: end offset for closing code fence, or None
-// if the line is ! a closing code fence
+///|
+fn closing_fence_end(view : StringView, width : Int32) -> Int32? {
+  let end = width + scan_ch_repeat(view[width:], ' ')
+  scan_eol(view, start=end).map(_ => end)
+}
 
 ///|
 fn scan_closing_code_fence(
@@ -135,33 +113,21 @@ fn scan_closing_code_fence(
   n_fence_char : Int32,
 ) -> Int32? {
   guard !view.is_empty() else { return Some(0) }
-  let num_fence_chars_found = scan_ch_repeat(view, fence_char)
-  guard num_fence_chars_found >= n_fence_char else { return None }
-  let mut i = num_fence_chars_found
-  let num_trailing_spaces = scan_ch_repeat(view.exact_view(start=i), ' ')
-  i += num_trailing_spaces
-  scan_eol(view, start=i).map(_ => i)
+  let width = scan_ch_repeat(view, fence_char)
+  guard width >= n_fence_char else { return None }
+  closing_fence_end(view, width)
 }
-
-// return: end offset for closing metadata block, or None
-// if the line is ! a closing metadata block
 
 ///|
 fn scan_closing_metadata_block(
   view : StringView,
   fence_char : UInt16,
 ) -> Int32? {
-  let mut num_fence_chars_found = scan_ch_repeat(view, fence_char)
-  if num_fence_chars_found != 3 {
-    // if YAML style metadata block the closing character can also be `.`
-    guard fence_char == '-' else { return None }
-    num_fence_chars_found = scan_ch_repeat(view, '.')
-    guard num_fence_chars_found == 3 else { return None }
+  guard scan_ch_repeat(view, fence_char) == 3 ||
+    (fence_char == '-' && scan_ch_repeat(view, '.') == 3) else {
+    return None
   }
-  let mut i = num_fence_chars_found
-  let num_trailing_spaces = scan_ch_repeat(view.exact_view(start=i), ' ')
-  i += num_trailing_spaces
-  scan_eol(view, start=i).map(_ => i)
+  closing_fence_end(view, 3)
 }
 
 // returned pair is (number of code units, number of spaces)
@@ -381,71 +347,29 @@ fn scan_metadata_block(
 }
 
 ///|
-fn scan_blockquote_start(data : StringView) -> Int32? {
-  guard !data.is_empty() && data.unsafe_get(0) == '>' else { None }
-  let space = if data.length() >= 2 && data.unsafe_get(1) == ' ' {
-    1
-  } else {
-    0
-  }
-  Some(1 + space)
+priv struct ListMarker {
+  delimiter : UInt16
+  start : Int64?
 }
 
 ///|
-/// return number of code units scanned, delimiter, start index, and indent
-fn scan_listitem(view : StringView) -> (Int32, UInt16, Int32, Int32)? {
+/// The marker width excludes padding: only LineStart knows the current tab stop.
+fn scan_list_marker(view : StringView) -> (ListMarker, Int32)? {
   guard !view.is_empty() else { return None }
-  let mut c = view.unsafe_get(0)
-  let (w, start) = if c == '-' || c == '+' || c == '*' {
-    (1, 0)
-  } else if c >= '0' && c <= '9' {
-    let (length, start) = parse_decimal(view, 9)
-    guard length < view.length() else { return None }
-    c = view.unsafe_get(length)
-    guard c == '.' || c == ')' else { return None }
-    (length + 1, start)
-  } else {
-    return None
+  let first = view[0]
+  if first is ('-' | '+' | '*') {
+    return Some(({ delimiter: first, start: None, }, 1))
   }
-  // TODO: replace calc_indent with scan_leading_whitespace, for tab correctness
-  let (postn0, postindent0) = calc_indent(view.exact_view(start=w), 5)
-  let mut postn = postn0
-  let mut postindent = postindent0
-  if postindent == 0 {
-    guard scan_eol(view, start=w) is Some(_) else { return None }
-    postindent += 1
-  } else if postindent > 4 {
-    postn = 1
-    postindent = 1
-  }
-  if scan_blank_line(view.exact_view(start=w)) is Some(_) {
-    postn = 0
-    postindent = 1
-  }
-  Some((w + postn, c, start, w + postindent))
-}
-
-// returns (number of code units, parsed decimal)
-
-///|
-fn parse_decimal(view : StringView, limit : Int32) -> (Int32, Int32) {
-  let mut count = 0
-  let mut acc = 0
-  while count < view.length() && count < limit {
-    let b = view.unsafe_get(count)
-    if !b.is_ascii_digit() {
-      break
+  let mut start = 0L
+  for i in 0..<view.length().min(10) {
+    let c = view[i]
+    if i > 0 && c is ('.' | ')') {
+      return Some(({ delimiter: c, start: Some(start), }, i + 1))
     }
-    let digit = b.to_int() - 0x30
-    let new_acc = acc * 10 + digit
-    if new_acc < acc {
-      // overflow
-      break
-    }
-    acc = new_acc
-    count += 1
+    guard c.is_ascii_digit() else { return None }
+    start = start * 10 + (c.to_int() - 0x30).to_int64()
   }
-  (count, acc)
+  None
 }
 
 ///|
@@ -518,176 +442,101 @@ fn scan_link_dest(
 }
 
 ///|
-/// Returns code units scanned
 fn scan_attribute_name(data : StringView) -> Int32? {
-  guard !data.is_empty() else { return None }
-  let c = data.unsafe_get(0)
-  guard c.is_ascii_alphabetic() || c == '_' || c == ':' else { None }
+  guard data.get(0) is Some(c) && (c.is_ascii_alphabetic() || c is ('_' | ':')) else {
+    return None
+  }
   Some(
     1 +
-    scan_while(data.exact_view(start=1), c => {
-      c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':' || c == '-'
+    scan_while(data[1:], c => {
+      c.is_ascii_letterdigitdash() || c is ('_' | '.' | ':')
     }),
   )
 }
 
 ///|
-/// State shared between attribute-scanning functions.
 priv struct AttrScanState {
+  data : StringView
+  newline_handler : ((StringView) -> Int32)?
   buffer : StringBuilder
   mut last_buf_index : Int32
 }
 
 ///|
-/// Scans whitespace and possibly newlines according to the
-/// behavior defined by the newline handler, preserving text between skips.
-fn AttrScanState::scan_whitespace_with_newline_handler(
+/// Both quoted values and inter-attribute whitespace can cross container
+/// prefixes. Only copy text when a prefix actually needs to be removed.
+fn AttrScanState::scan_while(
   self : AttrScanState,
-  data : StringView,
-  i : Int32,
-  newline_handler : ((StringView) -> Int32)?,
+  start : Int32,
+  accept : (UInt16) -> Bool,
 ) -> Int32? {
-  let mut i = i
-  while i < data.length() {
-    guard data.unsafe_get(i).is_ascii_whitespace() else { return Some(i) }
-    guard scan_eol(data, start=i) is Some(eol_len) else {
+  let mut i = start
+  while self.data.get(i) is Some(c) && accept(c) {
+    guard c is ('\n' | '\r') else {
       i += 1
       continue
     }
-    guard newline_handler is Some(handler) else { return None }
-    i += eol_len
-    let skipped = handler(data.exact_view(start=i))
+    guard self.newline_handler is Some(skip_prefix) else { return None }
+    i += scan_eol(self.data, start=i).unwrap()
+    let skipped = skip_prefix(self.data[i:])
     if skipped > 0 {
-      let start = self.last_buf_index
-      self.buffer.write_stringview(data.exact_view(start~, end=i))
-      self.last_buf_index = i + skipped
-    }
-    i += skipped
-  }
-
-  Some(i)
-}
-
-///|
-/// Scans whitespace and possible newlines according to the behavior defined
-/// by the newline handler.
-fn scan_whitespace_with_newline_handler_without_buffer(
-  data : StringView,
-  i : Int32,
-  newline_handler : ((StringView) -> Int32)?,
-) -> Int32? {
-  let mut i = i
-  while i < data.length() {
-    guard data.unsafe_get(i).is_ascii_whitespace() else { return Some(i) }
-    guard scan_eol(data, start=i) is Some(eol_len) else {
-      i += 1
-      continue
-    }
-    guard newline_handler is Some(handler) else { return None }
-    i += eol_len
-    let skipped = handler(data.exact_view(start=i))
-    i += skipped
-  }
-
-  Some(i)
-}
-
-///|
-/// Returns the index immediately following the attribute value on success.
-fn AttrScanState::scan_attribute_value(
-  self : AttrScanState,
-  data : StringView,
-  i : Int32,
-  newline_handler : ((StringView) -> Int32)?,
-) -> Int32? {
-  let mut i = i
-  guard i < data.length() else { return None }
-  let c = data.unsafe_get(i)
-  if c == '"' || c == '\'' {
-    let quote = c
-    i += 1
-    while i < data.length() {
-      guard data.unsafe_get(i) != quote else { return Some(i + 1) }
-      guard scan_eol(data, start=i) is Some(eol_len) else {
-        i += 1
-        continue
-      }
-      guard newline_handler is Some(handler) else { return None }
-      i += eol_len
-      let skipped = handler(data.exact_view(start=i))
-      if skipped > 0 {
-        let start = self.last_buf_index
-        self.buffer.write_stringview(data.exact_view(start~, end=i))
-        self.last_buf_index = i + skipped
-      }
+      self.buffer.write_stringview(self.data[self.last_buf_index:i])
       i += skipped
+      self.last_buf_index = i
     }
-    return None
-  } else {
-    let is_special = c == ' ' ||
-      c == '=' ||
-      c == '>' ||
-      c == '<' ||
-      c == '`' ||
-      c == '\n' ||
-      c == '\r'
-    guard !is_special else { return None }
-    // unquoted attribute value
-    i += scan_attr_value_chars(data.exact_view(start=i))
   }
-
   Some(i)
 }
 
 ///|
-/// Returns the index immediately following the attribute on success.
-fn AttrScanState::scan_attribute(
-  self : AttrScanState,
-  data : StringView,
-  ix : Int32,
-  newline_handler : ((StringView) -> Int32)?,
-) -> Int32? {
-  let mut ix = ix
-  guard scan_attribute_name(data.exact_view(start=ix)) is Some(n) else {
-    return None
-  }
-  ix += n
-  let ix_after_attribute = ix
-  guard scan_whitespace_with_newline_handler_without_buffer(
-      data, ix, newline_handler,
-    )
-    is Some(n) else {
-    return None
-  }
-  ix = n
-  if data.length() > ix && data.unsafe_get(ix) == '=' {
-    guard self.scan_whitespace_with_newline_handler(
-        data, ix_after_attribute, newline_handler,
-      )
-      is Some(n) else {
-      return None
-    }
-    ix = n
-    ix += 1
-    guard self.scan_whitespace_with_newline_handler(data, ix, newline_handler)
-      is Some(n) else {
-      return None
-    }
-    ix = n
-    guard self.scan_attribute_value(data, ix, newline_handler) is Some(n) else {
-      return None
-    }
-    ix = n
-    Some(ix)
-  } else {
-    // Leave whitespace for next attribute.
-    Some(ix_after_attribute)
-  }
+fn AttrScanState::spaces(self : AttrScanState, start : Int32) -> Int32? {
+  self.scan_while(start, c => c.is_ascii_whitespace())
 }
 
 ///|
-fn scan_attr_value_chars(data : StringView) -> Int32 {
-  scan_while(data, c => c.is_valid_unquoted_attr_value_char())
+fn AttrScanState::value(self : AttrScanState, start : Int32) -> Int32? {
+  guard self.spaces(start) is Some(i) && self.data.get(i) is Some(c) else {
+    return None
+  }
+  if c is ('"' | '\'') {
+    guard self.scan_while(i + 1, ch => ch != c) is Some(end) &&
+      end < self.data.length() else {
+      return None
+    }
+    return Some(end + 1)
+  }
+  let width = scan_while(self.data[i:], ch => {
+    ch.is_valid_unquoted_attr_value_char()
+  })
+  guard width > 0 else { return None }
+  Some(i + width)
+}
+
+///|
+fn AttrScanState::attributes(self : AttrScanState, start : Int32) -> Int32? {
+  let mut end = start
+  guard self.spaces(end) is Some(first) else { return None }
+  let mut i = first
+  while self.data.get(i) is Some(c) {
+    if c is ('/' | '>') {
+      return Some(i)
+    }
+    guard i > end && scan_attribute_name(self.data[i:]) is Some(width) else {
+      return None
+    }
+    end = i + width
+    guard self.spaces(end) is Some(next) else { return None }
+    i = next
+    if self.data.get(i) == Some('=') {
+      guard self.value(i + 1) is Some(value_end) &&
+        self.spaces(value_end) is Some(next) else {
+        return None
+      }
+      end = value_end
+      i = next
+    }
+  }
+  None
 }
 
 ///|
@@ -819,11 +668,7 @@ fn html_tags() -> Array[String] {
 /// Assumes that `data` starts with `<`.
 /// Returns the index into data directly after the html tag on success.
 fn scan_html_type_7(data : StringView) -> Int32? {
-  // Block type html does ! allow for newlines, so we
-  // do ! pass a newline handler.
-  guard scan_html_block_inner(data, None) is Some((_span, i)) else {
-    return None
-  }
+  guard scan_html_block_inner(data, None) is Some((_, i)) else { return None }
   scan_blank_line(data.exact_view(start=i)).map(_ => i)
 }
 
@@ -835,7 +680,12 @@ fn scan_html_block_inner(
   data : StringView,
   newline_handler : ((StringView) -> Int32)?,
 ) -> (String, Int32)? {
-  let state : AttrScanState = { buffer: StringBuilder(), last_buf_index: 0, }
+  let state : AttrScanState = {
+    data,
+    newline_handler,
+    buffer: StringBuilder(),
+    last_buf_index: 0,
+  }
 
   let close_slash = scan_ch(data.exact_view(start=1), '/')
   let l = scan_while(data.exact_view(start=1 + close_slash), c => {
@@ -846,42 +696,10 @@ fn scan_html_block_inner(
   i += scan_while(data.exact_view(start=i), c => c.is_ascii_letterdigitdash())
 
   if close_slash == 0 {
-    while true {
-      let old_i = i
-      while true {
-        i += scan_whitespace_no_nl(data.exact_view(start=i))
-        guard scan_eol(data, start=i) is Some(eol_len) else { break }
-        guard eol_len != 0 else { return None }
-        guard newline_handler is Some(handler) else { return None }
-        i += eol_len
-        let skipped = handler(data.exact_view(start=i))
-        if skipped > 0 {
-          state.buffer.write_stringview(
-            data.exact_view(start=state.last_buf_index, end=i),
-          )
-          i += skipped
-          state.last_buf_index = i
-        }
-      }
-      if data.length() > i &&
-        (data.unsafe_get(i) == '/' || data.unsafe_get(i) == '>') {
-        break
-      }
-      guard old_i != i else {
-        // No whitespace, which is mandatory.
-        return None
-      }
-      guard state.scan_attribute(data, i, newline_handler) is Some(n) else {
-        return None
-      }
-      i = n
-    }
-  }
-
-  i += scan_whitespace_no_nl(data.exact_view(start=i))
-
-  if close_slash == 0 {
-    i += scan_ch(data.exact_view(start=i), '/')
+    guard state.attributes(i) is Some(end) else { return None }
+    i = end + scan_ch(data[end:], '/')
+  } else {
+    i += scan_whitespace_no_nl(data[i:])
   }
 
   guard data.length() > i && data.unsafe_get(i) == '>' else { None }

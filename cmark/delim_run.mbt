@@ -136,13 +136,3 @@ fn parse_inside_attribute_block(
   }
   Some(HeadingAttributes::{ id, classes, attrs, })
 }
-
-///|
-fn is_active_mode(mode : TableParseMode) -> Bool {
-  mode is Active
-}
-
-///|
-fn is_scan_mode(mode : TableParseMode) -> Bool {
-  mode is Scan
-}

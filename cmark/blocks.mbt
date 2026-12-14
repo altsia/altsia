@@ -87,9 +87,9 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
     }
     let container_start = start_ix + line_start.offset()
     match line_start.scan_list_marker_with_indent(outer_indent) {
-      Some((ch, index, indent)) => {
+      Some((marker, indent)) => {
         let after_marker_index = start_ix + line_start.offset()
-        self.continue_list(container_start - outer_indent, ch, index)
+        self.continue_list(container_start - outer_indent, marker)
         ignore(
           self.tree.append(Item::{
             start: container_start - outer_indent,

@@ -273,8 +273,7 @@ fn FirstPass::pop(self : FirstPass, ix : Int32) -> Unit {
     fixup_end_of_definition_list(self.tree, cur_ix)
     self.begin_list_item = None
   }
-  if self.tree.nodes[cur_ix].item.body
-    is (List(true, _, _) | DefinitionList(true)) {
+  if self.tree.nodes[cur_ix].item.body is (List(true, _) | DefinitionList(true)) {
     surgerize_tight_list(self.tree, cur_ix)
     self.begin_list_item = None
   }
@@ -285,16 +284,15 @@ fn FirstPass::pop(self : FirstPass, ix : Int32) -> Unit {
 /// and end current list if it's a lone, empty item
 fn FirstPass::finish_list(self : FirstPass, ix : Int32) -> Unit {
   self.finish_empty_list_item()
-  if self.tree.peek_up() is Some(node_ix) {
-    if self.tree.nodes[node_ix].item.body is (List(_, _, _) | DefinitionList(_)) {
-      self.pop(ix)
-    }
+  if self.tree.peek_up() is Some(node_ix) &&
+    self.tree.nodes[node_ix].item.body is (List(_, _) | DefinitionList(_)) {
+    self.pop(ix)
   }
   if self.last_line_blank {
     if self.tree.peek_grandparent() is Some(node_ix) {
       match self.tree.nodes[node_ix].item.body {
-        List(_, ch, index) =>
-          self.tree.nodes[node_ix].item.body = List(false, ch, index)
+        List(_, marker) =>
+          self.tree.nodes[node_ix].item.body = List(false, marker)
         DefinitionList(_) =>
           self.tree.nodes[node_ix].item.body = DefinitionList(false)
         _ => ()
@@ -324,24 +322,21 @@ fn FirstPass::finish_empty_list_item(self : FirstPass) -> Unit {
 fn FirstPass::continue_list(
   self : FirstPass,
   start : Int32,
-  ch : UInt16,
-  index : Int64,
+  marker : ListMarker,
 ) -> Unit {
   self.finish_empty_list_item()
   if self.tree.peek_up() is Some(node_ix) {
-    if self.tree.nodes[node_ix].item.body is List(_, existing_ch, index) &&
-      existing_ch == ch {
+    if self.tree.nodes[node_ix].item.body is List(_, existing) &&
+      existing.delimiter == marker.delimiter {
       if self.last_line_blank {
-        self.tree.nodes[node_ix].item.body = List(false, existing_ch, index)
+        self.tree.nodes[node_ix].item.body = List(false, existing)
         self.last_line_blank = false
       }
       return
     }
     self.finish_list(start)
   }
-  ignore(
-    self.tree.append(Item::{ start, end: 0, body: List(true, ch, index), }),
-  )
+  ignore(self.tree.append(Item::{ start, end: 0, body: List(true, marker), }))
   ignore(self.tree.push())
   self.last_line_blank = false
 }

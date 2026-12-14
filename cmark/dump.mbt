@@ -5,9 +5,7 @@
 ///|
 /// Parses `source` and returns a line-per-event canonical dump.
 pub fn event_dump(source : String, options : Options) -> String {
-  let events = parse(source, options)
-  let parts = events.map(dump_event)
-  parts.join("\n")
+  parse(source, options).map(dump_event).join("\n")
 }
 
 ///|
@@ -41,7 +39,7 @@ fn dump_event(ev : Event) -> String {
     SoftBreak => "SoftBreak"
     HardBreak => "HardBreak"
     Rule => "Rule"
-    TaskListMarker(b) => "TaskListMarker|" + b.to_string()
+    TaskListMarker(b) => "TaskListMarker|\{b}"
   }
 }
 
@@ -49,49 +47,35 @@ fn dump_event(ev : Event) -> String {
 fn dump_tag(tag : Tag) -> String {
   match tag {
     Paragraph => "Start|Paragraph"
-    Heading(level~, id~, classes~, attrs~) =>
-      "Start|Heading|" +
-      level_str(level) +
-      "|" +
-      id.map_or("None", s => "Some(" + dump_escape(s) + ")") +
-      "|" +
-      classes.map(dump_escape).join(",") +
-      "|" +
-      join_attrs(attrs)
+    Heading(level~, id~, classes~, attrs~) => {
+      let id = id.map_or("None", s => "Some(\{dump_escape(s)})")
+      let classes = classes.map(dump_escape).join(",")
+      let attrs = attrs.map(dump_attr).join(",")
+      "Start|Heading|H\{level.to_int()}|\{id}|\{classes}|\{attrs}"
+    }
     BlockQuote(kind) => "Start|BlockQuote|" + blockquote_str(kind)
-    CodeBlock(info) => "Start|CodeBlock|Fenced(" + dump_escape(info) + ")"
+    CodeBlock(info) => "Start|CodeBlock|Fenced(\{dump_escape(info)})"
     HtmlBlock => "Start|HtmlBlock"
-    List(start) => "Start|List|" + list_str(start)
+    List(start) => "Start|List|" + start.map_or("None", n => "Some(\{n})")
     Item => "Start|Item"
     FootnoteDefinition(s) => "Start|FootnoteDefinition|" + dump_escape(s)
     DefinitionList => "Start|DefinitionList"
     DefinitionListTitle => "Start|DefinitionListTitle"
     DefinitionListDefinition => "Start|DefinitionListDefinition"
-    Table(a) => "Start|Table|" + join_alignments(a)
+    Table(a) => "Start|Table|" + a.map(alignment_str).join(",")
     TableHead => "Start|TableHead"
     TableRow => "Start|TableRow"
     TableCell => "Start|TableCell"
     Emphasis => "Start|Emphasis"
     Strong => "Start|Strong"
     Strikethrough => "Start|Strikethrough"
-    Link(link_type~, dest_url~, title~, id~) =>
-      "Start|Link|" +
-      linktype_str(link_type) +
-      "|" +
-      dump_escape(dest_url) +
-      "|" +
-      dump_escape(title) +
-      "|" +
-      dump_escape(id)
-    Image(link_type~, dest_url~, title~, id~) =>
-      "Start|Image|" +
-      linktype_str(link_type) +
-      "|" +
-      dump_escape(dest_url) +
-      "|" +
-      dump_escape(title) +
-      "|" +
-      dump_escape(id)
+    Link(link_type~, dest_url~, title~, id~)
+    | Image(link_type~, dest_url~, title~, id~) => {
+      let name = if tag is Link(..) { "Link" } else { "Image" }
+      let dest = dump_escape(dest_url)
+      let title = dump_escape(title)
+      "Start|\{name}|\{linktype_str(link_type)}|\{dest}|\{title}|\{dump_escape(id)}"
+    }
     MetadataBlock(kind) => "Start|MetadataBlock|" + metadata_str(kind)
   }
 }
@@ -100,11 +84,11 @@ fn dump_tag(tag : Tag) -> String {
 fn dump_tag_end(te : TagEnd) -> String {
   match te {
     Paragraph => "End|Paragraph"
-    Heading(level) => "End|Heading|" + level_str(level)
+    Heading(level) => "End|Heading|H\{level.to_int()}"
     BlockQuote(kind) => "End|BlockQuote|" + blockquote_str(kind)
     CodeBlock => "End|CodeBlock"
     HtmlBlock => "End|HtmlBlock"
-    List(b) => "End|List|" + b.to_string()
+    List(b) => "End|List|\{b}"
     Item => "End|Item"
     FootnoteDefinition => "End|FootnoteDefinition"
     DefinitionList => "End|DefinitionList"
@@ -124,44 +108,21 @@ fn dump_tag_end(te : TagEnd) -> String {
 }
 
 ///|
-fn level_str(level : HeadingLevel) -> String {
-  match level {
-    H1 => "H1"
-    H2 => "H2"
-    H3 => "H3"
-    H4 => "H4"
-    H5 => "H5"
-    H6 => "H6"
+fn dump_attr(attr : (String, String?)) -> String {
+  match attr {
+    (k, Some(v)) => "\{dump_escape(k)}=\{dump_escape(v)}"
+    (k, None) => dump_escape(k)
   }
 }
 
 ///|
-fn join_attrs(items : Array[(String, String?)]) -> String {
-  let parts = items.map(p => {
-    match p {
-      (k, Some(v)) => dump_escape(k) + "=" + dump_escape(v)
-      (k, None) => dump_escape(k)
-    }
-  })
-  parts.join(",")
-}
-
-///|
-fn join_alignments(items : Array[Alignment]) -> String {
-  let parts = items.map(a => {
-    match a {
-      None => "None"
-      Left => "Left"
-      Center => "Center"
-      Right => "Right"
-    }
-  })
-  parts.join(",")
-}
-
-///|
-fn list_str(o : Int64?) -> String {
-  o.map_or("None", n => "Some(" + n.to_string() + ")")
+fn alignment_str(a : Alignment) -> String {
+  match a {
+    None => "None"
+    Left => "Left"
+    Center => "Center"
+    Right => "Right"
+  }
 }
 
 ///|
@@ -196,6 +157,6 @@ fn linktype_str(lt : LinkType) -> String {
     ShortcutUnknown => "ShortcutUnknown"
     Autolink => "Autolink"
     Email => "Email"
-    WikiLink(b) => "WikiLink(" + b.to_string() + ")"
+    WikiLink(b) => "WikiLink(\{b})"
   }
 }

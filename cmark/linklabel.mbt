@@ -24,46 +24,22 @@ fn scan_link_label_rest(
     if unit == ']' {
       break
     }
-    if is_in_table && unit == '|' && input.get(ix - 1) == Some('\\') {
-      // Even number of backslashes: remove the final backslash before the pipe.
-      write_range(label, input, mark, ix - 1)
-      label.write_string("|")
-      ix += 1
-      only_white_space = false
-      mark = ix
-    } else if is_in_table && unit == '\\' && input.get(ix + 1) == Some('|') {
-      write_range(label, input, mark, ix)
-      label.write_string("|")
-      ix += 2
-      codepoints += 1
-      only_white_space = false
-      mark = ix
-    } else if unit == '\\' &&
-      ix + 1 < input.length() &&
-      is_ascii_punctuation(input.unsafe_get(ix + 1).to_int()) {
-      ix += 2
-      codepoints += 2
-      only_white_space = false
-    } else if unit.is_ascii_whitespace() {
+    if unit.is_ascii_whitespace() {
       let whitespace_start = ix
       let mut saw_linebreak = false
       while ix < input.length() && input.unsafe_get(ix).is_ascii_whitespace() {
-        match scan_eol(input.exact_view(start=ix)) {
-          Some(n) => {
-            guard !saw_linebreak else { return None }
-            saw_linebreak = true
-            ix += n
-            codepoints += n
-            guard linebreak_handler is Some(handler) else { return None }
-            guard handler(input.exact_view(start=ix)) is Some(skip) else {
-              return None
-            }
-            ix += skip
+        let eol = scan_eol(input.exact_view(start=ix))
+        let width = eol.unwrap_or(1)
+        ix += width
+        codepoints += width
+        if eol is Some(_) {
+          guard !saw_linebreak &&
+            linebreak_handler is Some(handler) &&
+            handler(input.exact_view(start=ix)) is Some(skip) else {
+            return None
           }
-          None => {
-            ix += 1
-            codepoints += 1
-          }
+          saw_linebreak = true
+          ix += skip
         }
       }
       if ix != whitespace_start + 1 || input.unsafe_get(whitespace_start) != ' ' {
@@ -71,10 +47,33 @@ fn scan_link_label_rest(
         label.write_string(" ")
         mark = ix
       }
-    } else {
-      only_white_space = false
-      ix += if unit.is_leading_surrogate() { 2 } else { 1 }
-      codepoints += 1
+      continue
+    }
+    only_white_space = false
+    match unit {
+      '|' if is_in_table && input.get(ix - 1) == Some('\\') => {
+        // A preceding escape pair already counted the backslash.
+        write_range(label, input, mark, ix - 1)
+        label.write_char('|')
+        ix += 1
+        mark = ix
+      }
+      '\\' if is_in_table && input.get(ix + 1) == Some('|') => {
+        write_range(label, input, mark, ix)
+        label.write_char('|')
+        ix += 2
+        codepoints += 1
+        mark = ix
+      }
+      '\\' if input.get(ix + 1) is Some(next) &&
+        is_ascii_punctuation(next.to_int()) => {
+        ix += 2
+        codepoints += 2
+      }
+      _ => {
+        ix += if unit.is_leading_surrogate() { 2 } else { 1 }
+        codepoints += 1
+      }
     }
   }
 

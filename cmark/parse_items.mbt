@@ -60,7 +60,7 @@ priv enum ItemBody {
   FencedCodeBlock(String)
   HtmlBlock
   BlockQuote(BlockQuoteKind?)
-  List(Bool, UInt16, Int64) // is_tight, list character, list start index
+  List(Bool, ListMarker)
   ListItem(Int32) // indent level
   FootnoteDefinition(String)
   MetadataBlock(MetadataBlockKind)
@@ -75,8 +75,8 @@ priv enum ItemBody {
 }
 
 ///|
-fn item_body_is_maybe_inline(body : ItemBody) -> Bool {
-  match body {
+fn ItemBody::is_maybe_inline(self : ItemBody) -> Bool {
+  match self {
     MaybeEmphasis(_, _, _)
     | MaybeStrikethrough(_)
     | MaybeMath(_)
@@ -93,8 +93,8 @@ fn item_body_is_maybe_inline(body : ItemBody) -> Bool {
 }
 
 ///|
-fn item_body_is_inline(body : ItemBody) -> Bool {
-  match body {
+fn ItemBody::is_inline(self : ItemBody) -> Bool {
+  match self {
     Emphasis
     | Strong
     | Strikethrough
@@ -112,7 +112,7 @@ fn item_body_is_inline(body : ItemBody) -> Bool {
     | Text
     | SoftBreak
     | HardBreak(_) => true
-    _ => item_body_is_maybe_inline(body)
+    _ => self.is_maybe_inline()
   }
 }
 

@@ -20,69 +20,34 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
   let mut no_round_close = false
   let mut no_square_close = false
 
-  while true {
-    guard cur is Some(cur_ix) else { break }
-    let mut cur_ix = cur_ix
-    match self.tree.nodes[cur_ix].item.body {
+  while cur is Some(cur_ix) {
+    let node = self.tree.nodes[cur_ix]
+    match node.item.body {
       MaybeHtml => {
-        let next = self.tree.nodes[cur_ix].next
-        let autolink = next.bind(next_ix => {
-          scan_autolink(block_text, self.tree.nodes[next_ix].item.start)
-        })
-
-        match autolink {
-          Some((ix, uri, link_type)) => {
-            let node = scan_nodes_to_ix(self.tree, next, ix)
-            let text_node = self.tree.create_node(Item::{
-              start: self.tree.nodes[cur_ix].item.start + 1,
-              end: ix - 1,
-              body: Text,
-            })
-            self.tree.nodes[cur_ix].item.body = Link({
-              link_type,
-              dest_url: uri,
-              title: "",
-              id: "",
-            })
-            self.tree.nodes[cur_ix].item.end = ix
-            self.tree.nodes[cur_ix].next = node
-            self.tree.nodes[cur_ix].child = Some(text_node)
-            prev = cur
-            cur = node
-            if cur is Some(node_ix) {
-              self.tree.nodes[node_ix].item.start = self.tree.nodes[node_ix].item.start.max(
-                ix,
-              )
-            }
-            continue
+        node.item.body = Text
+        guard node.next is Some(next) else { () }
+        let start = self.tree.nodes[next].item.start
+        let (body, end) = match scan_autolink(block_text, start) {
+          Some((end, dest_url, link_type)) => {
+            node.child = Some(
+              self.tree.create_node({
+                start: node.item.start + 1,
+                end: end - 1,
+                body: Text,
+              }),
+            )
+            (ItemBody::Link({ link_type, dest_url, title: "", id: "", }), end)
           }
           None => {
-            let inline_html = next.bind(next_ix => {
-              self.scan_inline_html(
-                block_text,
-                self.tree.nodes[next_ix].item.start,
-              )
-            })
-            guard inline_html is Some((span, ix)) else { () }
-            let node = scan_nodes_to_ix(self.tree, next, ix)
-            self.tree.nodes[cur_ix].item.body = if !span.is_empty() {
-              OwnedInlineHtml(span)
-            } else {
-              InlineHtml
+            guard self.scan_inline_html(block_text, start) is Some(html) else {
+              continue
             }
-            self.tree.nodes[cur_ix].item.end = ix
-            self.tree.nodes[cur_ix].next = node
-            prev = cur
-            cur = node
-            if cur is Some(node_ix) {
-              self.tree.nodes[node_ix].item.start = self.tree.nodes[node_ix].item.start.max(
-                ix,
-              )
-            }
-            continue
+            html
           }
         }
-        self.tree.nodes[cur_ix].item.body = Text
+        node.item.body = body
+        node.item.end = end
+        node.next = self.tree.after_inline_span(node.next, end)
       }
       MaybeBracketMathOpen(kind) => {
         // After a failed search there is no closer of that kind in the remaining siblings.
@@ -111,46 +76,28 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
       }
       MaybeBracketMathClose(_) => self.tree.emit_escaped_bracket(cur_ix)
       MaybeMath(brace_context) => {
-        let is_display = self.tree.nodes[cur_ix].next.map_or(false, next_ix => {
-          self.tree.nodes[next_ix].item.body is MaybeMath(_)
-        })
+        let second = self.tree.second_dollar(cur_ix)
+        let is_display = second is Some(_)
         let result = if self.math_delims.is_populated() {
-          // we have previously scanned all math environment delimiters
           self.math_delims.find(self.tree, cur_ix, is_display, brace_context)
         } else {
-          // we haven't previously scanned all math delimiters
-          let mut scan = self.tree.nodes[cur_ix].next
-          if is_display && scan is Some(s) {
-            // a display delimiter, `$$`, is actually two delimiters
-            scan = self.tree.nodes[s].next
-          }
+          let mut scan = self.tree.nodes[second.unwrap_or(cur_ix)].next
           let mut invalid = false
-          while true {
-            guard scan is Some(scan_ix) else { break }
-            match self.tree.nodes[scan_ix].item.body {
-              MaybeMath(delim_brace_context) => {
-                let delim_is_display = self.tree.nodes[scan_ix].next.map_or(
-                  false,
-                  next_ix => self.tree.nodes[next_ix].item.body is MaybeMath(_),
-                )
-                let use_it = !invalid && delim_brace_context == brace_context
-                if use_it {
-                  if !is_display || delim_is_display {
-                    // This will skip ahead past everything we just inserted.
-                    self.math_delims.clear()
-                    break
-                  } else {
-                    // Math cannot contain $, so the current item is invalid.
-                    invalid = true
-                  }
+          while scan is Some(scan_ix) {
+            let candidate = self.tree.nodes[scan_ix]
+            if candidate.item.body is MaybeMath(context) {
+              let display = self.tree.second_dollar(scan_ix) is Some(_)
+              if !invalid && context == brace_context {
+                if !is_display || display {
+                  self.math_delims.clear()
+                  break
                 }
-                self.math_delims.insert(
-                  delim_is_display, delim_brace_context, scan_ix,
-                )
+                // A single dollar invalidates the display opener.
+                invalid = true
               }
-              _ => ()
+              self.math_delims.insert(display, context, scan_ix)
             }
-            scan = self.tree.nodes[scan_ix].next
+            scan = candidate.next
           }
           scan
         }
@@ -161,81 +108,52 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
           self.tree.nodes[cur_ix].item.body = Text
         }
       }
-      MaybeCode(search_count, preceded_by_backslash) => {
-        let mut search_count = search_count
-        if preceded_by_backslash {
-          search_count -= 1
-          guard search_count != 0 else {
-            self.tree.nodes[cur_ix].item.body = Text
-            prev = cur
-            cur = self.tree.nodes[cur_ix].next
-            continue
-          }
-        }
-
-        if self.code_delims.is_populated() {
-          // we have previously scanned all codeblock delimiters
-          if self.code_delims.find(cur_ix, search_count) is Some(scan_ix) {
-            self.make_code_span(cur_ix, scan_ix, preceded_by_backslash)
-          } else {
-            self.tree.nodes[cur_ix].item.body = Text
-          }
+      MaybeCode(count, escaped) => {
+        let width = if escaped { count - 1 } else { count }
+        let close : Int32? = if width == 0 {
+          None
+        } else if self.code_delims.is_populated() {
+          self.code_delims.find(cur_ix, width)
         } else {
-          // we haven't previously scanned all codeblock delimiters
-          let mut scan = if search_count > 0 {
-            self.tree.nodes[cur_ix].next
-          } else {
-            None
-          }
-          while true {
-            guard scan is Some(scan_ix) else { break }
-            match self.tree.nodes[scan_ix].item.body {
-              MaybeCode(delim_count, _) =>
-                if search_count == delim_count {
-                  self.make_code_span(cur_ix, scan_ix, preceded_by_backslash)
-                  self.code_delims.clear()
-                  break
-                } else {
-                  self.code_delims.insert(delim_count, scan_ix)
-                }
-              _ => ()
+          for scan = node.next {
+            guard scan is Some(ix) else { break None }
+            let candidate = self.tree.nodes[ix]
+            if candidate.item.body is MaybeCode(length, _) {
+              if length == width {
+                self.code_delims.clear()
+                break Some(ix)
+              }
+              self.code_delims.insert(length, ix)
             }
-            scan = self.tree.nodes[scan_ix].next
-          }
-          if scan is None {
-            self.tree.nodes[cur_ix].item.body = Text
+            continue candidate.next
           }
         }
-      }
-      MaybeLinkOpen => {
-        self.tree.nodes[cur_ix].item.body = Text
-        let link_open_doubled = self.tree.nodes[cur_ix].next.map_or(false, ix => {
-          self.tree.nodes[ix].item.body is MaybeLinkOpen
-        })
-        if self.options.contains(enable_wikilinks()) && link_open_doubled {
-          self.wikilink_stack.push(LinkStackEl::{ node: cur_ix, ty: Link, })
+        match close {
+          Some(ix) => self.make_code_span(cur_ix, ix, escaped)
+          None => node.item.body = Text
         }
-        self.link_stack.push(LinkStackEl::{ node: cur_ix, ty: Link, })
       }
-      MaybeImage => {
-        self.tree.nodes[cur_ix].item.body = Text
-        let link_open_doubled = self.tree.nodes[cur_ix].next.map_or(false, ix => {
-          self.tree.nodes[ix].item.body is MaybeLinkOpen
-        })
-        if self.options.contains(enable_wikilinks()) && link_open_doubled {
-          self.wikilink_stack.push(LinkStackEl::{ node: cur_ix, ty: Image, })
+      MaybeLinkOpen | MaybeImage => {
+        let ty : LinkStackTy = if node.item.body is MaybeImage {
+          Image
+        } else {
+          Link
         }
-        self.link_stack.push(LinkStackEl::{ node: cur_ix, ty: Image, })
+        node.item.body = Text
+        if self.options.contains(enable_wikilinks()) &&
+          node.next is Some(next) &&
+          self.tree.nodes[next].item.body is MaybeLinkOpen {
+          self.wikilink_stack.push({ node: cur_ix, ty, })
+        }
+        self.link_stack.push({ node: cur_ix, ty, })
       }
       MaybeLinkClose(could_be_ref) => {
-        self.tree.nodes[cur_ix].item.body = Text
+        node.item.body = Text
         let tos_link = self.link_stack.pop()
-        let next_is_link_close = self.tree.nodes[cur_ix].next.map_or(false, ix => {
-          self.tree.nodes[ix].item.body is MaybeLinkClose(_)
-        })
-        let is_wikilink_close = self.options.contains(enable_wikilinks()) &&
-          next_is_link_close
-        if is_wikilink_close {
+        let next = node.next
+        if self.options.contains(enable_wikilinks()) &&
+          next is Some(ix) &&
+          self.tree.nodes[ix].item.body is MaybeLinkClose(_) {
           guard self.handle_wikilink(block_text, cur_ix, prev) is Some(node) else {
             ()
           }
@@ -244,50 +162,16 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
           continue
         }
         guard tos_link is Some(tos) else { () }
-        // skip rendering if already in a link, unless its an image
-        let parent_is_link = self.tree.nodes[self.tree.peek_up().unwrap()].item.body
-          is Link(_)
-        let in_link = !(tos.ty is Image) && parent_is_link
-        guard !in_link else { continue }
         guard !(tos.ty is Disabled) else { continue }
-        let next = self.tree.nodes[cur_ix].next
-        match
-          self.scan_inline_link(
-            block_text,
-            self.tree.nodes[cur_ix].item.end,
-            next,
-          ) {
-          Some((next_ix, url, title)) => {
-            let next_node = scan_nodes_to_ix(self.tree, next, next_ix)
-            if prev is Some(prev_ix) {
-              self.tree.nodes[prev_ix].next = None
-            }
-            cur = Some(tos.node)
-            cur_ix = tos.node
-            let link : LinkData = {
-              link_type: Inline,
-              dest_url: url,
-              title,
-              id: "",
-            }
-            self.tree.nodes[cur_ix].item.body = if tos.ty is Image {
-              Image(link)
-            } else {
-              Link(link)
-            }
-            self.tree.nodes[cur_ix].child = self.tree.nodes[cur_ix].next
-            self.tree.nodes[cur_ix].next = next_node
-            self.tree.nodes[cur_ix].item.end = next_ix
-            if next_node is Some(next_node_ix) {
-              self.tree.nodes[next_node_ix].item.start = self.tree.nodes[next_node_ix].item.start.max(
-                next_ix,
-              )
-            }
-
-            if tos.ty is Link {
-              self.disable_all_links()
-            }
-          }
+        guard tos.ty is Image ||
+          !(self.tree.nodes[self.tree.peek_up().unwrap()].item.body is Link(_)) else {
+          continue
+        }
+        let open = self.tree.nodes[tos.node]
+        let (link, end, rest) = match
+          self.scan_inline_link(block_text, node.item.end, next) {
+          Some((end, link)) =>
+            (link, end, self.tree.after_inline_span(next, end))
           None => {
             // Reference scanning sees the escaped `[` of an unmatched `\[`, not its backslash.
             if next is Some(ix) &&
@@ -299,129 +183,87 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
               no_square_close = true
               self.tree.emit_escaped_bracket(ix)
             }
-            let scan_result = scan_reference(
-              self.tree,
-              block_text,
-              next,
-              self.options,
-            )
-            let (node_after_link, link_type) = match scan_result {
-              // [label][reference]
-              RefScan::LinkLabel(_, end_ix) => {
-                guard scan_nodes_to_ix(self.tree, next, end_ix - 1)
-                  is Some(reference_close_node) else {
-                  continue
-                }
-                self.tree.nodes[reference_close_node].item.body = MaybeLinkClose(
-                  false,
-                )
-                let next_node = self.tree.nodes[reference_close_node].next
-
-                (next_node, Reference)
-              }
-              // [reference][]
-              RefScan::Collapsed(next_node) => {
-                guard could_be_ref else { continue }
-                (next_node, Collapsed)
-              }
-              // [shortcut]
-              RefScan::Failed | RefScan::UnexpectedFootnote => {
-                guard could_be_ref else { continue }
-                (next, Shortcut)
-              }
+            guard self.scan_reference(
+                block_text,
+                next,
+                open.item.end - 1,
+                node.item.end,
+                could_be_ref,
+              )
+              is Some((label, link_type, end, rest)) else {
+              continue
             }
-
-            let label : (ReferenceLabel, Int32)? = match scan_result {
-              RefScan::LinkLabel(l, end_ix) =>
-                Some((ReferenceLabel::Link(l), end_ix))
-              RefScan::Collapsed(_)
-              | RefScan::Failed
-              | RefScan::UnexpectedFootnote => {
-                // No label? maybe it is a shortcut reference
-                let label_start = self.tree.nodes[tos.node].item.end - 1
-                let label_end = self.tree.nodes[cur_ix].item.end
-                scan_link_label(
-                  self.tree,
-                  self.text.exact_view(start=label_start, end=label_end),
-                  self.options,
-                ).bind(result => {
-                  let (ix, label) = result
-                  guard label_start + ix == label_end else { None }
-                  Some((label, label_start + ix))
-                })
-              }
-            }
-
-            // see if it's a footnote reference
-            guard label is Some(label) else { () }
             match label {
-              (ReferenceLabel::Footnote(l), end) =>
-                if self.allocs.footdefs.contains(l) {
-                  let footnote_ix = if tos.ty is Image {
-                    self.tree.nodes[tos.node].next = Some(cur_ix)
-                    self.tree.nodes[tos.node].child = None
-                    self.tree.nodes[tos.node].item.body = SynthesizeChar('!')
-                    self.tree.nodes[cur_ix].item.start = self.tree.nodes[tos.node].item.start +
-                      1
-                    self.tree.nodes[tos.node].item.end = self.tree.nodes[tos.node].item.start +
-                      1
-                    cur_ix
-                  } else {
-                    tos.node
-                  }
-                  self.tree.nodes[footnote_ix].next = next
-                  self.tree.nodes[footnote_ix].child = None
-                  self.tree.nodes[footnote_ix].item.body = FootnoteReference(l)
-                  self.tree.nodes[footnote_ix].item.end = end
-                  prev = Some(footnote_ix)
-                  cur = next
-                  self.link_stack.clear()
+              Link(id) => {
+                guard self.resolve_reference(id, link_type) is Some(link) else {
                   continue
                 }
-              (ReferenceLabel::Link(link_label), end) =>
-                if self.resolve_reference(link_label, link_type) is Some(link) {
-                  self.tree.nodes[tos.node].item.body = if tos.ty is Image {
-                    Image(link)
-                  } else {
-                    Link(link)
-                  }
-                  let label_node = self.tree.nodes[tos.node].next
-
-                  // lets do some tree surgery to add the link to the tree
-                  self.tree.nodes[tos.node].next = node_after_link
-
-                  if label_node != cur {
-                    self.tree.nodes[tos.node].child = label_node
-
-                    // finally: disconnect list of children
-                    if prev is Some(prev_ix) {
-                      self.tree.nodes[prev_ix].next = None
-                    }
-                  }
-
-                  self.tree.nodes[tos.node].item.end = end
-
-                  // set up cur so next node will be node_after_link
-                  cur = Some(tos.node)
-                  cur_ix = tos.node
-
-                  if tos.ty is Link {
-                    self.disable_all_links()
-                  }
+                (link, end, rest)
+              }
+              Footnote(id) => {
+                guard self.allocs.footdefs.contains(id) else { continue }
+                let ix = if tos.ty is Image {
+                  open.next = cur
+                  open.child = None
+                  open.item.body = SynthesizeChar('!')
+                  open.item.end = open.item.start + 1
+                  node.item.start = open.item.end
+                  cur_ix
+                } else {
+                  tos.node
                 }
+                let footnote = self.tree.nodes[ix]
+                footnote.next = next
+                footnote.child = None
+                footnote.item.body = FootnoteReference(id)
+                footnote.item.end = end
+                prev = Some(ix)
+                cur = next
+                self.link_stack.clear()
+                continue
+              }
             }
           }
         }
+        if link.link_type is Inline || open.next != cur {
+          if prev is Some(ix) {
+            self.tree.nodes[ix].next = None
+          }
+          open.child = open.next
+        }
+        open.item.body = if tos.ty is Image { Image(link) } else { Link(link) }
+        open.next = rest
+        open.item.end = end
+        if tos.ty is Link {
+          self.disable_all_links()
+        }
+        prev = Some(tos.node)
+        cur = rest
+        continue
       }
       _ => ()
     }
     prev = cur
-    cur = self.tree.nodes[cur_ix].next
+    cur = node.next
   }
   self.link_stack.clear()
   self.wikilink_stack.clear()
   self.code_delims.clear()
   self.math_delims.clear()
+}
+
+///|
+fn Tree::after_inline_span(
+  self : Tree[Item],
+  next : Int32?,
+  end : Int32,
+) -> Int32? {
+  let rest = scan_nodes_to_ix(self, next, end)
+  if rest is Some(ix) {
+    let item = self.nodes[ix].item
+    item.start = item.start.max(end)
+  }
+  rest
 }
 
 ///|
@@ -461,16 +303,6 @@ priv enum ReferenceLabel {
 }
 
 ///|
-priv enum RefScan {
-  // label, source ix of label end
-  LinkLabel(String, Int32)
-  // contains next node index
-  Collapsed(Int32?)
-  UnexpectedFootnote
-  Failed
-}
-
-///|
 /// Skips forward within a block to a node which spans (ends inclusive) the given
 /// index into the source.
 fn scan_nodes_to_ix(tree : Tree[Item], node : Int32?, ix : Int32) -> Int32? {
@@ -490,16 +322,13 @@ fn scan_link_label(
   options : Options,
 ) -> (Int32, ReferenceLabel)? {
   guard text.length() >= 2 && text.unsafe_get(0) == '[' else { return None }
-  let is_footnote = options.contains(enable_footnotes()) &&
+  if options.contains(enable_footnotes()) &&
     text.length() > 2 &&
     text.unsafe_get(1) == '^' &&
-    text.unsafe_get(2) != ']'
-  if is_footnote {
-    guard scan_link_label_rest(text, 2, None, tree.is_in_table())
-      is Some((length, label)) else {
-      ()
-    }
-    return Some((length + 2, ReferenceLabel::Footnote(label)))
+    text.unsafe_get(2) != ']' &&
+    scan_link_label_rest(text, 2, None, tree.is_in_table())
+    is Some((length, label)) {
+    return Some((length + 2, Footnote(label)))
   }
   let handler : ((StringView) -> Int32?)? = Some((tail : StringView) => {
     Some(skip_container_prefixes(tree, tail))
@@ -511,30 +340,41 @@ fn scan_link_label(
 }
 
 ///|
-fn scan_reference(
-  tree : Tree[Item],
+fn Parser::scan_reference(
+  self : Parser,
   text : StringView,
-  cur : Int32?,
-  options : Options,
-) -> RefScan {
-  guard cur is Some(cur_ix) else { return RefScan::Failed }
-  let start = tree.nodes[cur_ix].item.start
-  let tail = text.exact_view(start~)
-
-  if tail.has_prefix("[]") {
-    guard tree.nodes[cur_ix].next is Some(closing_node) else {
-      return RefScan::Failed
-    }
-    RefScan::Collapsed(tree.nodes[closing_node].next)
-  } else {
-    guard scan_link_label(tree, tail, options) is Some((ix, label)) else {
-      return RefScan::Failed
-    }
-    match label {
-      ReferenceLabel::Link(label) => RefScan::LinkLabel(label, start + ix)
-      ReferenceLabel::Footnote(_) => RefScan::UnexpectedFootnote
+  next : Int32?,
+  start : Int32,
+  end : Int32,
+  could_be_ref : Bool,
+) -> (ReferenceLabel, LinkType, Int32, Int32?)? {
+  let tree = self.tree
+  let (kind, rest) = {
+    guard next is Some(ix) else { (LinkType::Shortcut, next) }
+    let offset = tree.nodes[ix].item.start
+    let tail = text.exact_view(start=offset)
+    let collapsed = tail.has_prefix("[]")
+    if collapsed && tree.nodes[ix].next is Some(close) {
+      (LinkType::Collapsed, tree.nodes[close].next)
+    } else if !collapsed &&
+      scan_link_label(tree, tail, self.options) is Some((length, Link(label))) {
+      let end = offset + length
+      guard scan_nodes_to_ix(tree, next, end - 1) is Some(close) else {
+        return None
+      }
+      tree.nodes[close].item.body = MaybeLinkClose(false)
+      return Some((Link(label), Reference, end, tree.nodes[close].next))
+    } else {
+      (Shortcut, next)
     }
   }
+  guard could_be_ref else { return None }
+  let source = self.text.exact_view(start~, end~)
+  guard scan_link_label(tree, source, self.options) is Some((length, label)) &&
+    start + length == end else {
+    return None
+  }
+  Some((label, kind, end, rest))
 }
 
 ///|

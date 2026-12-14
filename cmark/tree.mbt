@@ -152,7 +152,7 @@ fn Tree::is_in_table(self : Tree[Item]) -> Bool {
     if item.body is Table(_) {
       return true
     }
-    let is_inline = item_body_is_inline(item.body)
+    let is_inline = item.body.is_inline()
     let is_table_part = item.body is (TableHead | TableRow | TableCell)
     guard is_inline || is_table_part else { return false }
   }

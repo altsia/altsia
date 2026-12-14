@@ -52,9 +52,8 @@ fn CodeDelims::find(
   open_ix : Int32,
   count : Int32,
 ) -> Int32? {
-  while true {
-    guard self.inner.get(count) is Some(q) else { return None }
-    guard q.pop_front() is Some(ix) else { return None }
+  guard self.inner.get(count) is Some(q) else { return None }
+  while q.pop_front() is Some(ix) {
     if ix > open_ix {
       return Some(ix)
     }
@@ -104,14 +103,17 @@ fn MathDelims::find(
   is_display : Bool,
   brace_context : Int32,
 ) -> Int32? {
-  while true {
-    guard self.inner.get(brace_context) is Some(q) else { return None }
-    guard q.pop_front() is Some((ix, delim_is_display)) else { return None }
+  guard self.inner.get(brace_context) is Some(q) else { return None }
+  while q.pop_front() is Some((ix, delim_is_display)) {
     if ix <= open_ix || (is_display && tree.nodes[open_ix].next == Some(ix)) {
       continue
     }
-    let nonempty = tree.nodes[open_ix].item.end != tree.nodes[ix].item.start
-    guard !((!is_display && nonempty) || (is_display && delim_is_display)) else {
+    let usable = if is_display {
+      delim_is_display
+    } else {
+      tree.nodes[open_ix].item.end != tree.nodes[ix].item.start
+    }
+    if usable {
       return Some(ix)
     }
     // if we can't use it, leave it in the queue as a tombstone
@@ -135,9 +137,9 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
   let mut single_quote_open : Int32? = None
   let mut double_quote_open = false
 
-  while true {
-    guard cur is Some(cur_ix) else { break }
-    let item = self.tree.nodes[cur_ix].item
+  while cur is Some(cur_ix) {
+    let node = self.tree.nodes[cur_ix]
+    let item = node.item
     match item.body {
       MaybeStrikethrough(count) => {
         let last = cur_ix + count - 1
@@ -161,46 +163,30 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
           stack.push((cur_ix, count))
           prev = Some(last)
         }
+        continue
       }
-      MaybeSmartQuote(c, can_open, can_close) => {
-        let body = if c == '\'' {
-          if single_quote_open is Some(_) && can_close {
-            let open_ix = single_quote_open.unwrap()
-            self.tree.nodes[open_ix].item.body = SynthesizeChar('‘')
-            single_quote_open = None
-            SynthesizeChar('’')
-          } else {
-            if can_open {
-              single_quote_open = Some(cur_ix)
-            }
-            SynthesizeChar('’')
-          }
-          // double quote
-        } else if can_close && double_quote_open {
+      MaybeSmartQuote('\'', can_open, can_close) => {
+        if can_close && single_quote_open is Some(open) {
+          self.tree.nodes[open].item.body = SynthesizeChar('‘')
+          single_quote_open = None
+        } else if can_open {
+          single_quote_open = Some(cur_ix)
+        }
+        item.body = SynthesizeChar('’')
+      }
+      MaybeSmartQuote(_, can_open, can_close) =>
+        if can_close && double_quote_open {
           double_quote_open = false
-          SynthesizeChar('”')
+          item.body = SynthesizeChar('”')
         } else {
-          if can_open && !double_quote_open {
-            double_quote_open = true
-          }
-          SynthesizeChar('“')
+          double_quote_open = double_quote_open || can_open
+          item.body = SynthesizeChar('“')
         }
-        self.tree.nodes[cur_ix].item.body = body
-        prev = cur
-        cur = self.tree.nodes[cur_ix].next
-      }
-      HardBreak(true) => {
-        if self.tree.nodes[cur_ix].next is None {
-          self.tree.nodes[cur_ix].item.body = SynthesizeChar('\\')
-        }
-        prev = cur
-        cur = self.tree.nodes[cur_ix].next
-      }
-      _ => {
-        prev = cur
-        cur = self.tree.nodes[cur_ix].next
-      }
+      HardBreak(true) if node.next is None => item.body = SynthesizeChar('\\')
+      _ => ()
     }
+    prev = cur
+    cur = node.next
   }
   discard_strike_runs(stack, self.tree, 0)
 }

@@ -105,12 +105,7 @@ fn LineStart::scan_all_space(self : LineStart) -> Unit {
 ///|
 /// Determine whether we're at end of line (includes end of file).
 fn LineStart::is_at_eol(self : LineStart) -> Bool {
-  if self.ix < self.input.length() {
-    let c = self.input.unsafe_get(self.ix)
-    c == '\r' || c == '\n'
-  } else {
-    true
-  }
+  scan_eol(self.input, start=self.ix) is Some(_)
 }
 
 ///|
@@ -180,12 +175,9 @@ fn LineStart::scan_blockquote_kind(self : LineStart) -> BlockQuoteKind? {
 
 ///|
 fn LineStart::scan_blockquote_marker(self : LineStart) -> Bool {
-  if self.scan_ch('>') {
-    ignore(self.scan_space(1))
-    true
-  } else {
-    false
-  }
+  guard self.scan_ch('>') else { return false }
+  ignore(self.scan_space(1))
+  true
 }
 
 ///|
@@ -211,72 +203,30 @@ fn LineStart::scan_definition_list_definition_marker_with_indent(
 fn LineStart::scan_list_marker_with_indent(
   self : LineStart,
   indent : Int32,
-) -> (UInt16, Int64, Int32)? {
+) -> (ListMarker, Int32)? {
+  let input = self.input[self.ix:]
+  guard scan_list_marker(input) is Some((marker, width)) else { return None }
   let save = self.clone()
-  if self.ix < self.input.length() {
-    let c = self.input.unsafe_get(self.ix)
-    if c == '-' || c == '+' || c == '*' {
-      if self.ix >= self.min_hrule_offset {
-        // there could be an hrule here
-        match scan_hrule(self.input.exact_view(start=self.ix)) {
-          Ok(_) => {
-            self.restore(save)
-            return None
-          }
-          Err(min_offset) => self.min_hrule_offset = min_offset
-        }
-      }
-      self.ix += 1
-      guard !(self.scan_space(1) || self.is_at_eol()) else {
-        return self.finish_list_marker(c, 0, indent + 2)
-      }
-    } else if c.is_ascii_digit() {
-      let start_ix = self.ix
-      let mut ix = self.ix + 1
-      let mut val = (c.to_int() - 0x30).to_int64()
-      while ix < self.input.length() && ix - start_ix < 10 {
-        let c = self.input.unsafe_get(ix)
-        ix += 1
-        if c.is_ascii_digit() {
-          val = val * 10 + (c.to_int() - 0x30).to_int64()
-        } else if c == ')' || c == '.' {
-          self.ix = ix
-          guard !(self.scan_space(1) || self.is_at_eol()) else {
-            return self.finish_list_marker(c, val, indent + 1 + ix - start_ix)
-          }
-          break
-        } else {
-          break
-        }
-      }
-    }
+  if marker.start is None && self.ix >= self.min_hrule_offset {
+    guard scan_hrule(input) is Err(offset) else { return None }
+    self.min_hrule_offset = offset
   }
-  self.restore(save)
-  None
-}
-
-///|
-fn LineStart::finish_list_marker(
-  self : LineStart,
-  c : UInt16,
-  start : Int64,
-  indent : Int32,
-) -> (UInt16, Int64, Int32)? {
-  let mut indent = indent
-  let save = self.clone()
-
-  // skip the rest of the line if it's blank
-  guard scan_blank_line(self.input.exact_view(start=self.ix)) is None else {
-    return Some((c, start, indent))
-  }
-
-  let post_indent = self.scan_space_upto(4)
-  if post_indent < 4 {
-    indent += post_indent
-  } else {
+  self.ix += width
+  guard self.scan_space(1) || self.is_at_eol() else {
     self.restore(save)
+    return None
   }
-  Some((c, start, indent))
+  let indent = indent + width + 1
+  guard scan_blank_line(self.input[self.ix:]) is None else {
+    return Some((marker, indent))
+  }
+  let after_space = self.clone()
+  let extra = self.scan_space_upto(4)
+  guard extra < 4 else {
+    self.restore(after_space)
+    return Some((marker, indent))
+  }
+  Some((marker, indent + extra))
 }
 
 ///|

@@ -430,49 +430,36 @@ fn scan_paragraph_interrupt_no_table(
   guard scan_hrule(input) is Err(_) else { return true }
   guard scan_atx_heading(input) is None else { return true }
   guard scan_code_fence(input) is None else { return true }
-  guard scan_blockquote_start(input) is None else { return true }
-  let list_interrupt = scan_listitem(input).map_or(false, marker => {
-    let (ix, delim, index, _) = marker
-    !current_container ||
-    tree.is_in_table() ||
-    (
-      (delim == '*' || delim == '-' || delim == '+' || index == 1) &&
-      scan_blank_line(input.exact_view(start=ix)) is None
-    )
-  })
-  guard !list_interrupt else { return true }
-  let html_interrupt = input.length() > 0 &&
-    input.unsafe_get(0) == '<' &&
-    (
-      get_html_end_tag(input.exact_view(start=1)) is Some(_) ||
-      starts_html_block_type_6(input.exact_view(start=1))
-    )
-  guard !html_interrupt else { return true }
-  let deflist_current = current_container &&
-    tree
-    .peek_up()
-    .map_or(false, cur => {
+  if input is ['>', ..] {
+    return true
+  }
+  if scan_list_marker(input) is Some((marker, width)) {
+    let rest = input[width:]
+    if rest is ([] | [' ' | '\t' | '\r' | '\n', ..]) {
+      return !current_container ||
+        tree.is_in_table() ||
+        (marker.start is (None | Some(1L)) && scan_blank_line(rest) is None)
+    }
+  }
+  if input is ['<', .. rest] &&
+    (get_html_end_tag(rest) is Some(_) || starts_html_block_type_6(rest)) {
+    return true
+  }
+  if definition_list && input is [':', ..] {
+    let title = current_container &&
+      tree.peek_up() is Some(cur) &&
       tree.nodes[cur].item.body
       is (Paragraph | TightParagraph | MaybeDefinitionListTitle)
-    })
-  let deflist_spine_item = tree.spine.get(tree_position) is Some(ix) &&
-    tree.nodes[ix].item.body is DefinitionListDefinition(_)
-  let deflist_interrupt = definition_list &&
-    (deflist_current || deflist_spine_item) &&
-    input.length() > 0 &&
-    input.unsafe_get(0) == ':'
-  guard !deflist_interrupt else { return true }
-  let has_foot_prefix = has_footnote && input.has_prefix("[^".exact_view())
-  let foot_label_ok = if has_foot_prefix {
-    scan_link_label_rest(input, 2, None, tree.is_in_table()).map_or(false, label => {
-      let (len, _) = label
-      input.length() > 2 + len && input.unsafe_get(2 + len) == ':'
-    })
-  } else {
-    false
+    return title ||
+      (
+        tree.spine.get(tree_position) is Some(ix) &&
+        tree.nodes[ix].item.body is DefinitionListDefinition(_)
+      )
   }
-  guard !foot_label_ok else { return true }
-  false
+  has_footnote &&
+  input is ['[', '^', ..] &&
+  scan_link_label_rest(input, 2, None, tree.is_in_table()) is Some((len, _)) &&
+  input.get(2 + len) == Some(':')
 }
 
 ///|

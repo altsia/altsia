@@ -25,29 +25,22 @@ fn HtmlWriter::write_string(
 }
 
 ///|
-fn HtmlWriter::start_line(self : HtmlWriter) -> Unit {
+fn HtmlWriter::start_line(self : HtmlWriter, s : String) -> Unit {
   if !self.end_newline {
-    self.write_string("\n")
+    self.buf.write_char('\n')
   }
+  self.write_string(s)
 }
 
 ///|
 fn HtmlWriter::number(self : HtmlWriter, label : String) -> Int32 {
-  if self.numbers.get(label) is Some(n) {
-    return n
-  }
-  let n = self.numbers.length() + 1
-  self.numbers[label] = n
-  n
+  self.numbers.get_or_init(label, () => self.numbers.length() + 1)
 }
 
 ///|
 /// Renders a balanced cmark event stream as an HTML fragment. Raw HTML and
 /// hook output are included verbatim; this renderer does not sanitize input.
-pub fn render(
-  events : Array[Event],
-  hooks~ : Hooks = Hooks::new(),
-) -> String {
+pub fn render(events : Array[Event], hooks~ : Hooks = Hooks::new()) -> String {
   let out : HtmlWriter = {
     buf: StringBuilder(),
     end_newline: true,
@@ -76,8 +69,7 @@ pub fn render(
         if out.try_block_hook(events, i, hooks.code_block, info) is Some(next) {
           i = next
         } else {
-          out.start_line()
-          out.write_string("<pre><code")
+          out.start_line("<pre><code")
           let language = info.before(" ").unwrap_or(info[:])
           if !language.is_empty() {
             write_attr(out.buf, "class", "language-\{language}")
@@ -113,10 +105,7 @@ pub fn render(
       }
       SoftBreak => out.write_string("\n")
       HardBreak => out.write_string("<br />\n")
-      Rule => {
-        out.start_line()
-        out.write_string("<hr />\n")
-      }
+      Rule => out.start_line("<hr />\n")
       TaskListMarker(checked) => {
         let attr = if checked { " checked=\"\"" } else { "" }
         out.write_string("<input disabled=\"\" type=\"checkbox\"\{attr}/>\n")
@@ -129,20 +118,8 @@ pub fn render(
 ///|
 fn HtmlWriter::write_start(out : HtmlWriter, tag : Tag) -> Unit {
   match tag {
-    Paragraph
-    | Heading(..)
-    | BlockQuote(_)
-    | List(_)
-    | Item
-    | FootnoteDefinition(_)
-    | DefinitionList
-    | DefinitionListTitle
-    | DefinitionListDefinition => out.start_line()
-    _ => ()
-  }
-  match tag {
     Heading(level~, id~, classes~, attrs~) => {
-      out.write_string("<\{heading_tag(level)}")
+      out.start_line("<h\{level.to_int()}")
       if id is Some(id) {
         write_attr(out.buf, "id", id)
       }
@@ -156,7 +133,7 @@ fn HtmlWriter::write_start(out : HtmlWriter, tag : Tag) -> Unit {
       out.write_string(">")
     }
     BlockQuote(kind) => {
-      out.write_string("<blockquote")
+      out.start_line("<blockquote")
       if kind is Some(kind) {
         let name = match kind {
           Note => "note"
@@ -170,14 +147,14 @@ fn HtmlWriter::write_start(out : HtmlWriter, tag : Tag) -> Unit {
       out.write_string(">\n")
     }
     List(Some(start)) => {
-      out.write_string("<ol")
+      out.start_line("<ol")
       if start != 1 {
         write_attr(out.buf, "start", start.to_string())
       }
       out.write_string(">\n")
     }
     FootnoteDefinition(label) => {
-      out.write_string("<div class=\"footnote-definition\"")
+      out.start_line("<div class=\"footnote-definition\"")
       write_attr(out.buf, "id", label)
       out.write_string(
         "><sup class=\"footnote-definition-label\">\{out.number(label)}</sup>",
@@ -217,12 +194,12 @@ fn HtmlWriter::write_start(out : HtmlWriter, tag : Tag) -> Unit {
       write_title(out.buf, title)
       out.write_string(">")
     }
-    Paragraph => out.write_string("<p>")
-    List(None) => out.write_string("<ul>\n")
-    Item => out.write_string("<li>")
-    DefinitionList => out.write_string("<dl>\n")
-    DefinitionListTitle => out.write_string("<dt>")
-    DefinitionListDefinition => out.write_string("<dd>")
+    Paragraph => out.start_line("<p>")
+    List(None) => out.start_line("<ul>\n")
+    Item => out.start_line("<li>")
+    DefinitionList => out.start_line("<dl>\n")
+    DefinitionListTitle => out.start_line("<dt>")
+    DefinitionListDefinition => out.start_line("<dd>")
     Emphasis => out.write_string("<em>")
     Strong => out.write_string("<strong>")
     Strikethrough => out.write_string("<del>")
@@ -235,7 +212,7 @@ fn HtmlWriter::write_end(out : HtmlWriter, tag : TagEnd) -> Unit {
   out.write_string(
     match tag {
       Paragraph => "</p>\n"
-      Heading(level) => "</\{heading_tag(level)}>\n"
+      Heading(level) => "</h\{level.to_int()}>\n"
       BlockQuote(_) => "</blockquote>\n"
       List(true) => "</ol>\n"
       List(false) => "</ul>\n"
@@ -278,19 +255,18 @@ fn[T] HtmlWriter::try_block_hook(
 ) -> Int32? {
   guard hook is Some(hook) else { return None }
   let out = StringBuilder()
-  let mut i = start
-  while i < events.length() {
-    let event = events[i]
-    i += 1
-    match event {
-      End(CodeBlock | HtmlBlock) => break
+  let next = for i in start..<events.length() {
+    match events[i] {
+      End(CodeBlock | HtmlBlock) => break i + 1
       Text(s) | Html(s) => out.write_string(s)
       _ => ()
     }
+  } nobreak {
+    events.length()
   }
   guard hook(out.to_string(), kind) is Some(html) else { return None }
   self.write_string(html)
-  Some(i)
+  Some(next)
 }
 
 ///|
@@ -299,11 +275,11 @@ fn HtmlWriter::image_alt(
   events : Array[Event],
   start : Int32,
 ) -> Int32 {
-  let mut depth = 1
-  let mut i = start
-  while i < events.length() && depth > 0 {
+  let mut depth = 0
+  for i in start..<events.length() {
     match events[i] {
       Start(_) => depth += 1
+      End(_) if depth == 0 => return i + 1
       End(_) => depth -= 1
       Text(s) | Code(s) | InlineHtml(s) =>
         write_escaped(out.buf, s, attribute=true)
@@ -319,21 +295,8 @@ fn HtmlWriter::image_alt(
       SoftBreak | HardBreak | Rule => out.buf.write_char(' ')
       Html(_) => ()
     }
-    i += 1
   }
-  i
-}
-
-///|
-fn heading_tag(level : HeadingLevel) -> String {
-  match level {
-    H1 => "h1"
-    H2 => "h2"
-    H3 => "h3"
-    H4 => "h4"
-    H5 => "h5"
-    H6 => "h6"
-  }
+  events.length()
 }
 
 ///|

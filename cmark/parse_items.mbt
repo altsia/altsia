@@ -6,10 +6,11 @@ struct Item {
 }
 
 ///|
-#derive(Eq)
 priv enum EmphasisMarker {
   Asterisk
+  DoubleAsterisk
   Underscore
+  DoubleUnderscore
 }
 
 ///|
@@ -24,7 +25,7 @@ priv enum ItemBody {
   // Traversal has passed this node; its arena index stays valid without retaining its payload.
   Consumed
   // Inline candidates resolved in the second pass.
-  MaybeEmphasis(EmphasisMarker, Int32)
+  MaybeEmphasis(EmphasisMarker, Bool, Bool) // marker, can_open, can_close
   MaybeStrikethrough(Int32)
   MaybeMath(Int32) // brace context
   MaybeBracketMathOpen(BracketMathKind)
@@ -76,7 +77,7 @@ priv enum ItemBody {
 ///|
 fn item_body_is_maybe_inline(body : ItemBody) -> Bool {
   match body {
-    MaybeEmphasis(_, _)
+    MaybeEmphasis(_, _, _)
     | MaybeStrikethrough(_)
     | MaybeMath(_)
     | MaybeBracketMathOpen(_)

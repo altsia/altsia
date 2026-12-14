@@ -17,9 +17,10 @@ let events = @cmark.parse(markdown, options)
 Math is off by default. Choose `Dollar` for `$…$` and `$$…$$`, `Bracket`
 for `\(…\)` and `\[…\]`, or `Both` to accept either style.
 
-Inline emphasis pairs identical `*`, `_`, `**`, or `__` delimiters. Pairs can
-nest. If pairs would cross, the first to close wins. Unmatched delimiters and
-runs of three or more identical markers remain literal text.
+`*` and `**` can open or close emphasis anywhere. `_` and `__` follow
+CommonMark’s opening and closing conditions, so `foo_bar_baz` stays literal.
+A closer pairs with the nearest identical opener. Pairs can nest but cannot
+cross. Unmatched markers and runs of three or more stay literal.
 
 `next_event_range` returns half-open UTF-16 offsets: `source[start:end]`
 selects the corresponding Markdown.

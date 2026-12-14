@@ -207,38 +207,32 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
 
 ///|
 fn Parser::handle_emphasis(self : Parser) -> Unit {
-  // At most one pending opener for each of *, **, _ and __.
-  let stack = self.inline_stack
+  // Underscores can open repeatedly. Keep a stack per marker to avoid rescanning.
+  let pending : FixedArray[Array[Int32]] = [[], [], [], []]
   let mut cur = self.tree.cur()
   let mut prev : Int32? = None
   while cur is Some(ix) {
     let node = self.tree.nodes[ix]
-    if node.item.body is MaybeEmphasis(marker, count) {
+    if node.item.body is MaybeEmphasis(marker, can_open, can_close) {
       let item = node.item
-      // Markers stay literal unless a matching closer promotes the opener.
       item.body = Text
-      guard count <= 2 else {
-        prev = cur
-        cur = node.next
-        continue
+      let (stack, body) = match marker {
+        Asterisk => (pending[0], ItemBody::Emphasis)
+        DoubleAsterisk => (pending[1], ItemBody::Strong)
+        Underscore => (pending[2], ItemBody::Emphasis)
+        DoubleUnderscore => (pending[3], ItemBody::Strong)
       }
-      let key = if marker == Asterisk { count } else { -count }
-      let mut i = stack.length() - 1
-      while i >= 0 && stack[i].1 != key {
-        i -= 1
-      }
-      if i < 0 {
-        stack.push((ix, key))
-      } else {
-        let opening = stack[i].0
+      if can_close && stack.pop() is Some(opening) {
         let opener = self.tree.nodes[opening]
         // Discard intervening openers to prevent crossing pairs.
-        while stack.length() > i {
-          ignore(stack.pop())
+        for other in pending {
+          while other.last() is Some(index) && index > opening {
+            ignore(other.pop())
+          }
         }
         let child = opener.next
         self.tree.nodes[prev.unwrap()].next = None
-        opener.item.body = if count == 2 { Strong } else { Emphasis }
+        opener.item.body = body
         opener.item.end = item.end
         opener.child = child
         opener.next = node.next
@@ -246,9 +240,11 @@ fn Parser::handle_emphasis(self : Parser) -> Unit {
         cur = node.next
         continue
       }
+      if can_open {
+        stack.push(ix)
+      }
     }
     prev = cur
     cur = node.next
   }
-  stack.clear()
 }

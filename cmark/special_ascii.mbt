@@ -136,19 +136,25 @@ fn FirstPass::handle_special_ascii(
     }
     '*' | '_' => {
       let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), unit)
+      let marker : EmphasisMarker = match (unit, count) {
+        ('*', 1) => Asterisk
+        ('*', 2) => DoubleAsterisk
+        ('_', 1) => Underscore
+        ('_', 2) => DoubleUnderscore
+        _ => return Continue(count - 1)
+      }
+      let (can_open, can_close) = if unit == '_' {
+        delimiter_bounds(input, start, ix, count, mode)
+      } else {
+        (true, true)
+      }
+      guard can_open || can_close else { return Continue(count - 1) }
       self.tree.append_text(state.begin_text, ix)
       ignore(
         self.tree.append({
           start: ix,
           end: ix + count,
-          body: MaybeEmphasis(
-            if unit == '*' {
-              Asterisk
-            } else {
-              Underscore
-            },
-            count,
-          ),
+          body: MaybeEmphasis(marker, can_open, can_close),
         }),
       )
       state.begin_text = ix + count
@@ -346,8 +352,7 @@ fn FirstPass::handle_special_ascii(
       }
     }
     '\'' | '"' => {
-      let can_open = delim_run_can_open(self.text, start, ix, mode)
-      let can_close = delim_run_can_close(self.text, start, ix, mode)
+      let (can_open, can_close) = delimiter_bounds(input, start, ix, 1, mode)
 
       self.tree.append_text(state.begin_text, ix)
       ignore(

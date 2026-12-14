@@ -2,45 +2,30 @@
 //! ASCII character lookup table.
 
 ///|
-/// Opening boundary rules for smart quotes.
-fn delim_run_can_open(
+fn delimiter_bounds(
   s : StringView,
   start : Int32,
   ix : Int32,
+  count : Int32,
   mode : TableParseMode,
-) -> Bool {
-  guard s.get_char(ix + 1) is Some(next_char) else { return false }
-  guard !next_char.is_whitespace() else { return false }
-  guard ix != start else { return true }
-  guard char_before(s, ix) is Some(prev_char) else { return true }
-  if mode is Active {
-    guard !ends_with_pipe(s, start, ix) else { return true }
-    guard next_char != '|' else { return false }
+) -> (Bool, Bool) {
+  let marker = s.unsafe_get(ix)
+  let prev = if ix == start { ' ' } else { char_before(s, ix).unwrap_or(' ') }
+  let next = s.get_char(ix + count).unwrap_or(' ')
+  fn whitespace(c : Char) -> Bool {
+    // CommonMark's Zs + TAB/LF/FF/CR excludes four Unicode whitespace characters.
+    c.is_whitespace() &&
+    (marker != '_' || !(c is ('\u000B' | '\u0085' | '\u2028' | '\u2029')))
   }
-  prev_char.is_whitespace() ||
-  (
-    is_punctuation(prev_char.to_int()) &&
-    (s.unsafe_get(ix) != '\'' || !(prev_char == ']' || prev_char == ')'))
-  )
-}
 
-///|
-/// Closing boundary rules for smart quotes.
-fn delim_run_can_close(
-  s : StringView,
-  start : Int32,
-  ix : Int32,
-  mode : TableParseMode,
-) -> Bool {
-  guard ix != start else { return false }
-  guard char_before(s, ix) is Some(prev_char) else { return false }
-  guard !prev_char.is_whitespace() else { return false }
-  guard s.get_char(ix + 1) is Some(next_char) else { return true }
-  if mode is Active {
-    guard !ends_with_pipe(s, start, ix) else { return false }
-    guard next_char != '|' else { return true }
-  }
-  next_char.is_whitespace() || is_punctuation(next_char.to_int())
+  let left_space = whitespace(prev) ||
+    (mode is Active && prev == '|' && ends_with_pipe(s, start, ix))
+  let right_space = whitespace(next) || (mode is Active && next == '|')
+  let can_open = !right_space &&
+    (left_space || is_punctuation(prev.to_int())) &&
+    !(marker == '\'' && prev is (']' | ')'))
+  let can_close = !left_space && (right_space || is_punctuation(next.to_int()))
+  (can_open, can_close)
 }
 
 ///|

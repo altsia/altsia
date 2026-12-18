@@ -113,9 +113,9 @@ fn Parser::make_math_span(self : Parser, open : Int32, close : Int32) -> Unit {
 }
 
 ///|
-priv enum SpanBreak {
-  Preserve
-  Space
+priv enum SpanKind {
+  MathSpan
+  CodeSpan
 }
 
 ///|
@@ -123,7 +123,7 @@ fn Parser::span_content(
   self : Parser,
   open : Int32,
   close : Int32,
-  line_break : SpanBreak,
+  kind : SpanKind,
 ) -> String {
   let text = self.text.exact_view(
     start=self.tree.nodes[open].item.end,
@@ -135,9 +135,9 @@ fn Parser::span_content(
   while ix < text.length() {
     match text.unsafe_get(ix) {
       '\r' | '\n' => {
-        match line_break {
-          Preserve => write_range(buf, text, mark, ix + 1)
-          Space => {
+        match kind {
+          MathSpan => write_range(buf, text, mark, ix + 1)
+          CodeSpan => {
             write_range(buf, text, mark, ix)
             buf.write_char(' ')
           }
@@ -145,7 +145,9 @@ fn Parser::span_content(
         ix += 1
         ix += skip_container_prefixes(self.tree, text.exact_view(start=ix))
       }
-      '\\' if text.get(ix + 1) == Some('|') && self.tree.is_in_table() => {
+      '\\' if kind is CodeSpan &&
+        text.get(ix + 1) == Some('|') &&
+        self.tree.is_in_table() => {
         write_range(buf, text, mark, ix)
         buf.write_char('|')
         ix += 2
@@ -170,7 +172,7 @@ fn Parser::finish_math_span(
   is_display : Bool,
 ) -> Unit {
   let node = self.tree.nodes[open]
-  node.item.body = Math(self.span_content(open, close, Preserve), is_display)
+  node.item.body = Math(self.span_content(open, close, MathSpan), is_display)
   node.item.end = self.tree.nodes[close].item.end
   node.next = self.tree.nodes[close].next
 }
@@ -182,7 +184,7 @@ fn Parser::make_code_span(
   close : Int32,
   preceding_backslash : Bool,
 ) -> Unit {
-  let content = self.span_content(open, close, Space)
+  let content = self.span_content(open, close, CodeSpan)
   let code = if content.has_prefix(" ") &&
     content.has_suffix(" ") &&
     !content.trim(chars=" ").is_empty() {

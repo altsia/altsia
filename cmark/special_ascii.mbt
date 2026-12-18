@@ -29,7 +29,7 @@ fn FirstPass::handle_special_ascii(
           Some({ start: ix - 1, end, body: HardBreak(true), }),
         )
       }
-      if mode is Scan && state.pipes > 0 {
+      if mode is Scan {
         let line = LineStart::new(input.exact_view(start=end))
         if line.scan_containers(self.tree) == self.tree.spine_len() {
           let head = end + line.offset()
@@ -38,7 +38,8 @@ fn FirstPass::handle_special_ascii(
           )
           if length > 0 &&
             alignment.length() ==
-            count_header_cols(input, state.pipes, start, state.last_pipe_ix) {
+            self.count_header_cols(input.exact_view(start~, end=ix)) &&
+            self.display_math_end(start, end) is None {
             let end = head + length
             return BreakWith(
               end,
@@ -176,12 +177,6 @@ fn FirstPass::handle_special_ascii(
     '!' if input.get(ix + 1) == Some('[') => emit(MaybeImage, 2)
     '[' => emit(MaybeLinkOpen, 1)
     ']' => emit(MaybeLinkClose(true), 1)
-    '|' if input.get(ix - 1) != Some('\\') => {
-      guard !(mode is Active) else { return BreakWith(ix, None) }
-      state.last_pipe_ix = ix
-      state.pipes += 1
-      Continue(0)
-    }
     '.' if input.get(ix + 1) == Some('.') && input.get(ix + 2) == Some('.') =>
       emit(SynthesizeChar('…'), 3)
     '-' => {

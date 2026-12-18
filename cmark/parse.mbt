@@ -42,6 +42,16 @@ pub fn new_parser(source : String, options : Options) -> Parser {
   let text = source[:]
   let options : Options = { flags: options.flags, }
   let (tree, allocs) = run_first_pass(text, options)
+  Parser::from_parts(text, options, tree, allocs)
+}
+
+///|
+fn Parser::from_parts(
+  text : StringView,
+  options : Options,
+  tree : Tree[Item],
+  allocs : Allocations,
+) -> Parser {
   tree.reset()
   Parser::{
     text,

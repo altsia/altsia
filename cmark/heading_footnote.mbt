@@ -350,29 +350,8 @@ fn FirstPass::scan_paragraph_interrupt(
   guard !not_table else { return false }
 
   // Checking if something's a valid table or not requires looking at two lines.
-  let mut pipes = 0
-  let mut next_line_ix = 0
-  let mut bsesc = false
-  let mut last_pipe_ix = 0
-  for i in 0..<input.length() {
-    let unit = input.unsafe_get(i)
-    if unit == '\\' {
-      bsesc = true
-      continue
-    }
-    if unit == '|' && !bsesc {
-      pipes += 1
-      last_pipe_ix = i
-    }
-    if unit == '\r' || unit == '\n' {
-      next_line_ix = i + scan_eol(input.exact_view(start=i)).unwrap()
-      break
-    }
-    bsesc = false
-  }
-
-  // scan_eol can't return 0, so this can't be zero
-  guard next_line_ix != 0 else { return false }
+  let next_line_ix = scan_nextline(input)
+  guard next_line_ix < input.length() else { return false }
 
   let line_start = LineStart::new(input.exact_view(start=next_line_ix))
   guard line_start.scan_containers(self.tree) == self.tree.spine_len() else {
@@ -385,9 +364,8 @@ fn FirstPass::scan_paragraph_interrupt(
 
   guard separator_len != 0 else { return false }
 
-  let header_count = count_header_cols(input, pipes, 0, last_pipe_ix)
-
-  alignment.length() == header_count
+  alignment.length() ==
+  self.count_header_cols(input.exact_view(end=next_line_ix))
 }
 
 ///|

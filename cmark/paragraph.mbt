@@ -77,6 +77,11 @@ fn FirstPass::parse_table_row_inner(
   let mut ix = ix
 
   let input = self.text
+  let row_start = ix
+  let row_end = ix +
+    scan_while(input.exact_view(start=ix), c => c != '\r' && c != '\n')
+  let pipes = self.table_pipes(input.exact_view(start=ix, end=row_end))
+  let mut pipe = 0
   let mut cells = 0
   let mut final_cell_ix : Int32? = None
 
@@ -85,7 +90,10 @@ fn FirstPass::parse_table_row_inner(
   ignore(self.tree.push())
 
   while true {
-    ix += scan_ch(input.exact_view(start=ix), '|')
+    if pipes.get(pipe) == Some(ix - row_start) {
+      ix += 1
+      pipe += 1
+    }
     let start_ix = ix
     ix += scan_whitespace_no_nl(input.exact_view(start=ix))
 
@@ -100,7 +108,10 @@ fn FirstPass::parse_table_row_inner(
       body: TableCell,
     })
     ignore(self.tree.push())
-    let (next_ix, _brk) = self.parse_line(ix, None, Active)
+    let cell_end = pipes.get(pipe).map_or(row_end, p => row_start + p)
+    self.brace_context_stack.clear()
+    self.brace_context_next = 0
+    let (next_ix, _brk) = self.parse_line(ix, Some(cell_end), Active)
 
     self.tree.nodes[cell_ix].item.end = next_ix
     ignore(self.tree.pop())
@@ -205,6 +216,7 @@ fn FirstPass::parse_paragraph(
 
   let input = self.text
   let mut ix = start_ix
+  let mut protected_until = start_ix
   while true {
     let scan_mode = if self.options.contains(enable_tables()) && ix == start_ix {
       Scan
@@ -245,23 +257,24 @@ fn FirstPass::parse_paragraph(
     } else {
       None
     }
-    if !line_start.scan_space(4) {
-      let ix_new = ix + line_start.offset()
-      // first check for non-empty lists, then for other interrupts
-      let suffix = input.exact_view(start=ix_new)
-      if self.scan_paragraph_interrupt(suffix, current_container, tree_position) {
+    let interrupted = ix >= protected_until &&
+      !line_start.scan_space(4) &&
+      self.scan_paragraph_interrupt(
+        input.exact_view(start=ix + line_start.offset()),
+        current_container,
+        tree_position,
+      )
+    line_start.scan_all_space()
+    if ix >= protected_until && (interrupted || line_start.is_at_eol()) {
+      if current_container {
+        protected_until = self.display_math_end(start_ix, ix).unwrap_or(ix)
+      }
+      if ix >= protected_until {
         if trailing_backslash_pos is Some(pos) {
           self.tree.append_text(pos, pos + 1)
         }
         break
       }
-    }
-    line_start.scan_all_space()
-    if line_start.is_at_eol() {
-      if trailing_backslash_pos is Some(pos) {
-        self.tree.append_text(pos, pos + 1)
-      }
-      break
     }
 
     ix = next_ix + line_start.offset()
@@ -277,8 +290,6 @@ fn FirstPass::parse_paragraph(
 ///|
 /// Mutable state for `parse_line`.
 priv struct LineState {
-  mut pipes : Int32
-  mut last_pipe_ix : Int32
   mut begin_text : Int32
 }
 
@@ -293,7 +304,7 @@ fn FirstPass::parse_line(
 ) -> (Int32, Item?) {
   let input = self.text
   let limit = end.unwrap_or(input.length())
-  let state = LineState::{ pipes: 0, last_pipe_ix: start, begin_text: start, }
+  let state = LineState::{ begin_text: start, }
 
   let (final_ix, brk) = for ix = start; ix < limit; {
     let unit = input.unsafe_get(ix)

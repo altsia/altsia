@@ -20,6 +20,7 @@ priv struct FirstPass {
   // Math environment brace nesting.
   brace_context_stack : Array[Int32]
   mut brace_context_next : Int32
+  mut last_display_closers : (Int32, Int32)?
 }
 
 ///|
@@ -37,6 +38,7 @@ fn run_first_pass(
     special_ascii: special_ascii(options),
     brace_context_stack: [],
     brace_context_next: 0,
+    last_display_closers: None,
   }
   first_pass.run()
 }

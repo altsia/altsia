@@ -11,17 +11,29 @@ fn Parser::handle_inline(self : Parser) -> Unit {
 
 ///|
 /// Handle inline HTML, code spans, and links.
-fn Parser::handle_inline_pass1(self : Parser) -> Unit {
+fn Parser::handle_inline_pass1(
+  self : Parser,
+  pipes~ : Array[Int32] = [],
+) -> Unit {
   let mut cur : Int32? = self.tree.cur()
   let mut prev : Int32? = None
 
   let block_end = self.tree.nodes[self.tree.peek_up().unwrap()].item.end
-  let block_text = self.text.exact_view(start=0, end=block_end)
+  let mut pipe = 0
   let mut no_round_close = false
   let mut no_square_close = false
 
   while cur is Some(cur_ix) {
     let node = self.tree.nodes[cur_ix]
+    // Only math may consume candidate cell separators during a row probe.
+    while pipe < pipes.length() && pipes[pipe] <= node.item.start {
+      self.link_stack.clear()
+      self.wikilink_stack.clear()
+      self.code_delims.clear()
+      pipe += 1
+    }
+    let cell_end = pipes.get(pipe).unwrap_or(block_end)
+    let block_text = self.text.exact_view(start=0, end=cell_end)
     match node.item.body {
       MaybeHtml => {
         node.item.body = Text
@@ -118,6 +130,7 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
           for scan = node.next {
             guard scan is Some(ix) else { break None }
             let candidate = self.tree.nodes[ix]
+            guard candidate.item.start < cell_end else { break None }
             if candidate.item.body is MaybeCode(length, _) {
               if length == width {
                 self.code_delims.clear()
@@ -242,6 +255,11 @@ fn Parser::handle_inline_pass1(self : Parser) -> Unit {
         continue
       }
       _ => ()
+    }
+    if node.item.body is Math(_, _) {
+      while pipe < pipes.length() && pipes[pipe] < node.item.end {
+        pipe += 1
+      }
     }
     prev = cur
     cur = node.next

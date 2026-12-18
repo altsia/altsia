@@ -46,9 +46,6 @@ fn special_ascii(options : Options) -> Array[Bool] {
   for marker in ['\n', '\r', '*', '_', '\\', '[', ']', '<', '!', '`'] {
     special[marker.to_int()] = true
   }
-  if options.contains(enable_tables()) {
-    special['|'.to_int()] = true
-  }
   if options.contains(enable_strikethrough()) {
     special['~'.to_int()] = true
   }
@@ -67,14 +64,11 @@ fn special_ascii(options : Options) -> Array[Bool] {
 
 ///|
 /// Computes the number of header columns in a table line.
-fn count_header_cols(
-  text : StringView,
-  pipes : Int32,
-  start : Int32,
-  last_pipe_ix : Int32,
-) -> Int32 {
-  let start = start + scan_whitespace_no_nl(text.exact_view(start~))
-  let pipes = if text.get(start) == Some('|') { pipes - 1 } else { pipes }
+fn FirstPass::count_header_cols(self : FirstPass, text : StringView) -> Int32 {
+  let separators = self.table_pipes(text)
+  guard separators.last() is Some(last_pipe_ix) else { return 0 }
+  let start = scan_whitespace_no_nl(text)
+  let pipes = separators.length() - (if separators[0] == start { 1 } else { 0 })
   if scan_blank_line(text.exact_view(start=last_pipe_ix + 1)) is Some(_) {
     pipes
   } else {

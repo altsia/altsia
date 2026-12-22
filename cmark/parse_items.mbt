@@ -26,7 +26,7 @@ priv enum ItemBody {
   Consumed
   // Inline candidates resolved in the second pass.
   MaybeEmphasis(EmphasisMarker, Bool, Bool) // marker, can_open, can_close
-  MaybeStrikethrough(Int32)
+  MaybeStrikethrough
   MaybeMath(Int32) // brace context
   MaybeBracketMathOpen(BracketMathKind)
   MaybeBracketMathClose(BracketMathKind)
@@ -78,7 +78,7 @@ priv enum ItemBody {
 fn ItemBody::is_maybe_inline(self : ItemBody) -> Bool {
   match self {
     MaybeEmphasis(_, _, _)
-    | MaybeStrikethrough(_)
+    | MaybeStrikethrough
     | MaybeMath(_)
     | MaybeBracketMathOpen(_)
     | MaybeBracketMathClose(_)

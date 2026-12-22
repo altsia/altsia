@@ -18,7 +18,6 @@ pub struct Parser {
   // https://github.com/pulldown-cmark/pulldown-cmark/issues/844
   mut link_ref_expansion_limit : Int32
   // used by inline passes
-  inline_stack : InlineStack
   link_stack : LinkStack
   wikilink_stack : LinkStack
   code_delims : CodeDelims
@@ -60,7 +59,6 @@ fn Parser::from_parts(
     allocs,
     html_scan_guard: html_scan_guard_default(),
     link_ref_expansion_limit: text.length().max(100_000),
-    inline_stack: [],
     link_stack: LinkStack::new(),
     wikilink_stack: LinkStack::new(),
     code_delims: CodeDelims::new(),

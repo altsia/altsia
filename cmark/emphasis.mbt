@@ -2,23 +2,6 @@
 //! delimiter stacks.
 
 ///|
-type InlineStack = Array[(Int32, Int32)]
-
-///|
-fn discard_strike_runs(
-  stack : InlineStack,
-  tree : Tree[Item],
-  keep : Int32,
-) -> Unit {
-  while stack.length() > keep {
-    let (start, count) = stack.pop().unwrap()
-    for i in 0..<count {
-      tree.nodes[start + i].item.body = Text
-    }
-  }
-}
-
-///|
 /// Tracks tree indices of code span delimiters of each length.
 struct CodeDelims {
   inner : @hashmap.HashMap[Int32, @deque.Deque[Int32]]
@@ -132,7 +115,7 @@ fn MathDelims::clear(self : MathDelims) -> Unit {
 fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
   let mut prev : Int32? = None
   let mut cur = self.tree.cur()
-  let stack = self.inline_stack
+  let mut strike_open : Int32? = None
 
   let mut single_quote_open : Int32? = None
   let mut double_quote_open = false
@@ -141,29 +124,23 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
     let node = self.tree.nodes[cur_ix]
     let item = node.item
     match item.body {
-      MaybeStrikethrough(count) => {
-        let last = cur_ix + count - 1
-        cur = self.tree.nodes[last].next
-        let mut i = stack.length() - 1
-        while i >= 0 && stack[i].1 != count {
-          i -= 1
-        }
-        if i >= 0 {
-          discard_strike_runs(stack, self.tree, i + 1)
-          let (open, _) = stack.pop().unwrap()
+      MaybeStrikethrough => {
+        if strike_open is Some(open) {
           if prev is Some(prev_ix) {
             self.tree.nodes[prev_ix].next = None
           }
-          self.tree.nodes[open].item.body = Strikethrough
-          self.tree.nodes[open].item.end = self.tree.nodes[last].item.end
-          self.tree.nodes[open].child = Some(open + count)
-          self.tree.nodes[open].next = cur
+          let opener = self.tree.nodes[open]
+          opener.item.body = Strikethrough
+          opener.item.end = item.end
+          opener.child = opener.next
+          opener.next = node.next
+          strike_open = None
           prev = Some(open)
-        } else {
-          stack.push((cur_ix, count))
-          prev = Some(last)
+          cur = node.next
+          continue
         }
-        continue
+        item.body = Text
+        strike_open = Some(cur_ix)
       }
       MaybeSmartQuote('\'', can_open, can_close) => {
         if can_close && single_quote_open is Some(open) {
@@ -188,7 +165,6 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
     prev = cur
     cur = node.next
   }
-  discard_strike_runs(stack, self.tree, 0)
 }
 
 ///|

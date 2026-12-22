@@ -114,19 +114,8 @@ fn FirstPass::handle_special_ascii(
     }
     '~' => {
       let count = 1 + scan_ch_repeat(input.exact_view(start=ix + 1), unit)
-      guard count <= 2 else { return Continue(count - 1) }
-      self.tree.append_text(state.begin_text, ix)
-      for k in 0..<count {
-        ignore(
-          self.tree.append({
-            start: ix + k,
-            end: ix + k + 1,
-            body: MaybeStrikethrough(count - k),
-          }),
-        )
-      }
-      state.begin_text = ix + count
-      Continue(count - 1)
+      guard count == 2 else { return Continue(count - 1) }
+      emit(MaybeStrikethrough, count)
     }
     '$' => {
       // 0xFF represents the root brace context.

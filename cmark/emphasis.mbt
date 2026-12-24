@@ -168,7 +168,7 @@ fn Parser::handle_decorations_and_hard_break(self : Parser) -> Unit {
 }
 
 ///|
-fn Parser::handle_emphasis(self : Parser) -> Unit {
+fn Parser::handle_emphasis(self : Parser, preview : Bool) -> Unit {
   // Underscores can open repeatedly. Keep a stack per marker to avoid rescanning.
   let pending : FixedArray[Array[Int32]] = [[], [], [], []]
   let mut cur = self.tree.cur()
@@ -208,5 +208,24 @@ fn Parser::handle_emphasis(self : Parser) -> Unit {
     }
     prev = cur
     cur = node.next
+  }
+  guard preview && prev is Some(last) else { return }
+  let end = self.tree.nodes[last].item.end
+  // Every surviving opener extends to the same tail; their ranges nest.
+  for i, stack in pending {
+    for ix in stack {
+      let opener = self.tree.nodes[ix]
+      if opener.next is None {
+        opener.item.end = opener.item.start
+        continue
+      }
+      if self.text.get(opener.item.end) is Some(c) && c.is_ascii_whitespace() {
+        continue
+      }
+      opener.item.body = if i == 0 || i == 2 { Emphasis } else { Strong }
+      opener.item.end = end
+      opener.child = opener.next
+      opener.next = None
+    }
   }
 }

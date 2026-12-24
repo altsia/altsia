@@ -2,26 +2,38 @@
 //! spans, and reference lookup.
 
 ///|
+priv enum InlineLinkScan {
+  Complete(Int32, LinkData)
+  Incomplete
+  NoLink
+}
+
+///|
 fn Parser::scan_inline_link(
   self : Parser,
   text : StringView,
   start : Int32,
   node : Int32?,
-) -> (Int32, LinkData)? {
-  guard text.get(start) == Some('(') else { return None }
+) -> InlineLinkScan {
+  guard text.get(start) == Some('(') else { return NoLink }
   let dest = self.skip_separator(text, start + 1)
-  guard scan_link_dest(text, dest, LINK_MAX_NESTED_PARENS)
-    is Some((length, from, to)) else {
-    return None
+  let (length, from, to) = match
+    scan_link_dest(text, dest, LINK_MAX_NESTED_PARENS) {
+    Destination(length, from, to) => (length, from, to)
+    Incomplete => return Incomplete
+    Invalid => return NoLink
   }
   let ix = self.skip_separator(text, dest + length)
   let (close, title) = match self.scan_link_title(text, ix, node) {
     Some((n, title)) => (self.skip_separator(text, ix + n), title)
+    None if text.get(ix) is Some('(' | '\'' | '"') => return Incomplete
     None => (ix, "")
   }
-  guard text.get(close) == Some(')') else { return None }
+  guard text.get(close) == Some(')') else {
+    return if close == text.length() { Incomplete } else { NoLink }
+  }
   let dest_url = unescape(self.text, from, to, self.tree.is_in_table())
-  Some((close + 1, { link_type: Inline, dest_url, title, id: "", }))
+  Complete(close + 1, { link_type: Inline, dest_url, title, id: "", })
 }
 
 ///|

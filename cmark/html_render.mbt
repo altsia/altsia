@@ -41,9 +41,18 @@ fn HtmlWriter::number(self : HtmlWriter, label : String) -> Int32 {
 /// Renders a balanced cmark event stream as an HTML fragment. Raw HTML and
 /// hook output are included verbatim; this renderer does not sanitize input.
 pub fn render(events : Array[Event], hooks~ : Hooks = Hooks::new()) -> String {
+  render_fragment(events, hooks, true).0
+}
+
+///|
+fn render_fragment(
+  events : Array[Event],
+  hooks : Hooks,
+  end_newline : Bool,
+) -> (String, Bool) {
   let out : HtmlWriter = {
     buf: StringBuilder(),
-    end_newline: true,
+    end_newline,
     numbers: {},
     alignments: [],
     head: true,
@@ -112,7 +121,7 @@ pub fn render(events : Array[Event], hooks~ : Hooks = Hooks::new()) -> String {
       }
     }
   }
-  out.buf.to_string()
+  (out.buf.to_string(), out.end_newline)
 }
 
 ///|

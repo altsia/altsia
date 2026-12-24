@@ -33,7 +33,11 @@ fn FirstPass::inline_probe(
 
 ///|
 /// Header detection and cell splitting must see the same separators.
-fn FirstPass::table_pipes(self : FirstPass, row : StringView) -> Array[Int32] {
+fn FirstPass::table_pipes(
+  self : FirstPass,
+  row : StringView,
+  preview~ : Bool = false,
+) -> Array[Int32] {
   let pipes = []
   for ix in 0..<row.length() {
     if row[ix] == '|' && row.get(ix - 1) != Some('\\') {
@@ -49,10 +53,13 @@ fn FirstPass::table_pipes(self : FirstPass, row : StringView) -> Array[Int32] {
   }
   let parser = self.inline_probe(row, 0, TableRow)
   ignore(parser.tree.push())
-  parser.handle_inline_pass1(pipes~)
+  let open_math = parser.handle_inline_pass1(pipes~)
   let mut index = 0
   let nodes = parser.tree.nodes
   pipes.filter(pipe => {
+    if preview && open_math is Some(start) && pipe > start {
+      return false
+    }
     while index < nodes.length() {
       let item = nodes[index].item
       if item.body is Math(_, _) && item.end > pipe {
@@ -99,10 +106,13 @@ fn FirstPass::display_math_end(
   }
   let mut end = boundary
   let mut container_end = text.length()
-  let mut candidate = false
+  // A stream may still supply a closer beyond a paragraph break. Probe the
+  // opener even when no matching closer has arrived yet.
+  let mut candidate = self.preview
   while (dollars && end <= last_dollar) ||
         (brackets && end <= last_bracket) ||
-        candidate {
+        candidate ||
+        (self.preview && (dollars || brackets)) {
     if end == boundary ||
       (
         candidate &&
@@ -122,7 +132,8 @@ fn FirstPass::display_math_end(
             brackets = brackets ||
               (
                 from > start &&
-                text.exact_view(start=from - 1).has_prefix("\\[")
+                text.get(from - 1) == Some('\\') &&
+                text.get(from) == Some('[')
               )
           }
           _ => ()
@@ -138,8 +149,8 @@ fn FirstPass::display_math_end(
     let line = LineStart::new(rest)
     if line.scan_containers(self.tree) != self.tree.spine_len() {
       // A lazy line can finish an earlier code span, but not the display span.
-      guard candidate else { break }
       container_end = container_end.min(end)
+      guard candidate else { break }
     }
     let width = scan_nextline(rest)
     let content = rest.exact_view(start=line.offset(), end=width)
@@ -148,5 +159,9 @@ fn FirstPass::display_math_end(
       (brackets && content.contains("\\]"))
     end += width
   }
-  None
+  if self.preview && (dollars || brackets) && container_end == text.length() {
+    Some(container_end)
+  } else {
+    None
+  }
 }

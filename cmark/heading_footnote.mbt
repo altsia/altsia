@@ -288,7 +288,7 @@ fn FirstPass::scan_refdef(self : FirstPass, start : Int32) -> (Int32, LinkDef)? 
 
   // scan link dest
   guard scan_link_dest(self.text, i, 32)
-    is Some((dest_length, dest_start, dest_end)) else {
+    is Destination(dest_length, dest_start, dest_end) else {
     return None
   }
   guard dest_length != 0 else { return None }

@@ -11,6 +11,7 @@ const LINK_MAX_NESTED_PARENS : Int32 = 32
 /// Markdown event and source range iterator.
 pub struct Parser {
   text : StringView
+  preview : Bool
   options : Options
   tree : Tree[Item]
   allocs : Allocations
@@ -40,8 +41,9 @@ pub fn parse(source : String, options : Options) -> Array[Event] {
 pub fn new_parser(source : String, options : Options) -> Parser {
   let text = source[:]
   let options : Options = { flags: options.flags, }
-  let (tree, allocs) = run_first_pass(text, options)
-  Parser::from_parts(text, options, tree, allocs)
+  let pass = FirstPass::new(text, options)
+  pass.run()
+  Parser::from_parts(text, options, pass.tree, pass.allocs)
 }
 
 ///|
@@ -50,10 +52,12 @@ fn Parser::from_parts(
   options : Options,
   tree : Tree[Item],
   allocs : Allocations,
+  preview~ : Bool = false,
 ) -> Parser {
   tree.reset()
   Parser::{
     text,
+    preview,
     options,
     tree,
     allocs,

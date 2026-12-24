@@ -136,6 +136,14 @@ fn FirstPass::parse_fenced_code_block(
     let close_line_start = line_start.clone()
     if !close_line_start.scan_space(4 - indent) {
       let close_ix = ix + close_line_start.offset()
+      let remaining = input.length() - close_ix
+      if self.preview &&
+        remaining > 0 &&
+        remaining < n_fence_char &&
+        scan_ch_repeat(input.exact_view(start=close_ix), fence_ch) == remaining {
+        self.pop(input.length())
+        return input.length()
+      }
       if scan_closing_code_fence(
           input.exact_view(start=close_ix),
           fence_ch,

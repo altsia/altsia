@@ -8,3 +8,13 @@ export interface Hooks {
 }
 
 export function render(markdown: string, hooks?: Hooks): string;
+
+export interface HtmlFrame {
+  /** Complete prefix, not a delta. Edits and definitions can invalidate it. */
+  readonly stable: string;
+  /** Replace this part on the next update. Empty when done. */
+  readonly pending: string;
+}
+
+/** Pass the entire current source each time. Set done on completion or abort. */
+export function createHtmlStream(hooks?: Hooks): (markdown: string, done?: boolean) => HtmlFrame;

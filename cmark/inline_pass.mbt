@@ -4,17 +4,35 @@
 ///|
 /// Handle inline markup.
 fn Parser::handle_inline(self : Parser) -> Unit {
-  self.handle_inline_pass1()
+  let block = self.tree.nodes[self.tree.peek_up().unwrap()].item
+  let preview = self.preview &&
+    (
+      block.end == self.text.length() ||
+      (
+        block.body is (Paragraph | TightParagraph) &&
+        block.end + scan_whitespace_no_nl(self.text.exact_view(start=block.end)) ==
+        self.text.length()
+      )
+    ) &&
+    block.body
+    is (Paragraph
+    | TightParagraph
+    | Heading(_, _)
+    | TableCell
+    | DefinitionListTitle)
+  ignore(self.handle_inline_pass1(preview~))
   self.handle_decorations_and_hard_break()
-  self.handle_emphasis()
+  self.handle_emphasis(preview)
 }
 
 ///|
-/// Handle inline HTML, code spans, and links.
+/// Return the first unresolved math opener for the table row probe.
 fn Parser::handle_inline_pass1(
   self : Parser,
   pipes~ : Array[Int32] = [],
-) -> Unit {
+  preview~ : Bool = false,
+) -> Int32? {
+  let mut open_math : Int32? = None
   let mut cur : Int32? = self.tree.cur()
   let mut prev : Int32? = None
 
@@ -77,7 +95,11 @@ fn Parser::handle_inline_pass1(
             self.tree.nodes[cur_ix].item.end != self.tree.nodes[ix].item.start =>
             self.finish_math_span(cur_ix, ix, kind is Square)
           Some(_) => self.tree.emit_escaped_bracket(cur_ix)
+          None if preview => self.tree.hide_inline_tail(cur_ix)
           None => {
+            if open_math is None {
+              open_math = Some(node.item.start)
+            }
             match kind {
               Round => no_round_close = true
               Square => no_square_close = true
@@ -116,7 +138,12 @@ fn Parser::handle_inline_pass1(
 
         if result is Some(scan_ix) {
           self.make_math_span(cur_ix, scan_ix)
+        } else if preview {
+          self.tree.hide_inline_tail(cur_ix)
         } else {
+          if open_math is None {
+            open_math = Some(node.item.start)
+          }
           self.tree.nodes[cur_ix].item.body = Text
         }
       }
@@ -143,6 +170,18 @@ fn Parser::handle_inline_pass1(
         }
         match close {
           Some(ix) => self.make_code_span(cur_ix, ix, escaped)
+          None if preview && width > 0 && node.item.end == block_end => {
+            node.item.body = Text
+            node.item.end = node.item.start + (if escaped { 1 } else { 0 })
+          }
+          None if preview && width > 0 => {
+            let close = self.tree.create_node({
+              start: block_end,
+              end: block_end,
+              body: Text,
+            })
+            self.make_code_span(cur_ix, close, escaped)
+          }
           None => node.item.body = Text
         }
       }
@@ -183,11 +222,17 @@ fn Parser::handle_inline_pass1(
         let open = self.tree.nodes[tos.node]
         let (link, end, rest) = match
           self.scan_inline_link(block_text, node.item.end, next) {
-          Some((end, link)) =>
+          Complete(end, link) =>
             (link, end, self.tree.after_inline_span(next, end))
-          None => {
+          Incomplete if preview => {
+            open.item.start = open.item.end
+            self.tree.hide_inline_tail(cur_ix)
+            break
+          }
+          Incomplete | NoLink => {
             // Reference scanning sees the escaped `[` of an unmatched `\[`, not its backslash.
-            if next is Some(ix) &&
+            if !preview &&
+              next is Some(ix) &&
               self.tree.nodes[ix].item.body is MaybeBracketMathOpen(Square) &&
               (
                 no_square_close ||
@@ -196,14 +241,18 @@ fn Parser::handle_inline_pass1(
               no_square_close = true
               self.tree.emit_escaped_bracket(ix)
             }
-            guard self.scan_reference(
-                block_text,
-                next,
-                open.item.end - 1,
-                node.item.end,
-                could_be_ref,
-              )
-              is Some((label, link_type, end, rest)) else {
+            let reference = self.scan_reference(
+              block_text,
+              next,
+              open.item.end - 1,
+              node.item.end,
+              could_be_ref,
+            )
+            if preview && node.item.end == block_end {
+              open.item.end = open.item.start
+              node.item.end = node.item.start
+            }
+            guard reference is Some((label, link_type, end, rest)) else {
               continue
             }
             match label {
@@ -264,10 +313,28 @@ fn Parser::handle_inline_pass1(
     prev = cur
     cur = node.next
   }
+  if preview {
+    for el in self.link_stack.inner {
+      if !(el.ty is Disabled) {
+        let item = self.tree.nodes[el.node].item
+        item.start = item.end
+      }
+    }
+  }
   self.link_stack.clear()
   self.wikilink_stack.clear()
   self.code_delims.clear()
   self.math_delims.clear()
+  open_math
+}
+
+///|
+// The event iterator has already selected this node, so retain an empty text span.
+fn Tree::hide_inline_tail(self : Tree[Item], ix : Int32) -> Unit {
+  let node = self.nodes[ix]
+  node.item.body = Text
+  node.item.end = node.item.start
+  node.next = None
 }
 
 ///|

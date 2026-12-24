@@ -80,7 +80,10 @@ fn FirstPass::parse_table_row_inner(
   let row_start = ix
   let row_end = ix +
     scan_while(input.exact_view(start=ix), c => c != '\r' && c != '\n')
-  let pipes = self.table_pipes(input.exact_view(start=ix, end=row_end))
+  let pipes = self.table_pipes(
+    input.exact_view(start=ix, end=row_end),
+    preview=self.preview && row_end == input.length(),
+  )
   let mut pipe = 0
   let mut cells = 0
   let mut final_cell_ix : Int32? = None

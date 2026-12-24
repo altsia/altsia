@@ -305,7 +305,8 @@ fn scan_code_fence(data : StringView) -> (Int32, UInt16)? {
 ///|
 /// Scan metadata block, returning the number of delimiters
 /// (always 3 for now) and the delimiter character.
-fn scan_metadata_block(
+fn FirstPass::scan_metadata_block(
+  self : FirstPass,
   data : StringView,
   yaml_style_enabled : Bool,
   pluses_style_enabled : Bool,
@@ -343,6 +344,8 @@ fn scan_metadata_block(
     }
     guard !closed else { return Some((i, c)) }
   }
+  // A later closing delimiter can turn all intervening blocks into metadata.
+  self.open_metadata = true
   None
 }
 
@@ -391,11 +394,18 @@ fn scan_wikilink_pipe(
 // returns (code units consumed, dest_start, dest_end)
 
 ///|
+priv enum LinkDestination {
+  Destination(Int32, Int32, Int32)
+  Incomplete
+  Invalid
+}
+
+///|
 fn scan_link_dest(
   data : StringView,
   start_ix : Int32,
   max_next : Int32,
-) -> (Int32, Int32, Int32)? {
+) -> LinkDestination {
   let view = data.exact_view(start=start_ix)
   let mut i = scan_ch(view, '<')
 
@@ -403,8 +413,10 @@ fn scan_link_dest(
     // pointy links
     while i < view.length() {
       let c = view.unsafe_get(i)
-      guard !(c == '\n' || c == '\r' || c == '<') else { return None }
-      guard c != '>' else { return Some((i + 1, start_ix + 1, start_ix + i)) }
+      guard !(c == '\n' || c == '\r' || c == '<') else { return Invalid }
+      guard c != '>' else {
+        return Destination(i + 1, start_ix + 1, start_ix + i)
+      }
       if c == '\\' &&
         i + 1 < view.length() &&
         is_ascii_punctuation(view.unsafe_get(i + 1).to_int()) {
@@ -412,7 +424,7 @@ fn scan_link_dest(
       }
       i += 1
     }
-    None
+    Incomplete
   } else {
     // non-pointy links
     let mut nest = 0
@@ -422,7 +434,7 @@ fn scan_link_dest(
         break
       }
       if c == '(' {
-        guard nest <= max_next else { return None }
+        guard nest <= max_next else { return Invalid }
         nest += 1
       } else if c == ')' {
         if nest == 0 {
@@ -436,8 +448,10 @@ fn scan_link_dest(
       }
       i += 1
     }
-    guard nest == 0 else { return None }
-    Some((i, start_ix, start_ix + i))
+    guard nest == 0 else {
+      return if i == view.length() { Incomplete } else { Invalid }
+    }
+    Destination(i, start_ix, start_ix + i)
   }
 }
 

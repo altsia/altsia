@@ -21,14 +21,21 @@ priv struct FirstPass {
   brace_context_stack : Array[Int32]
   mut brace_context_next : Int32
   mut last_display_closers : (Int32, Int32)?
+  preview : Bool
+  mut stable_end : Int32
+  mut open_metadata : Bool
 }
 
 ///|
-fn run_first_pass(
+fn FirstPass::new(
   text : StringView,
   options : Options,
-) -> (Tree[Item], Allocations) {
-  let first_pass = FirstPass::{
+  preview~ : Bool = false,
+) -> FirstPass {
+  FirstPass::{
+    preview,
+    stable_end: 0,
+    open_metadata: false,
     text,
     tree: Tree::new(),
     begin_list_item: None,
@@ -40,11 +47,10 @@ fn run_first_pass(
     brace_context_next: 0,
     last_display_closers: None,
   }
-  first_pass.run()
 }
 
 ///|
-fn FirstPass::run(self : FirstPass) -> (Tree[Item], Allocations) {
+fn FirstPass::run(self : FirstPass) -> Unit {
   let mut ix = 0
   while ix < self.text.length() {
     ix = self.parse_block(ix)
@@ -52,7 +58,6 @@ fn FirstPass::run(self : FirstPass) -> (Tree[Item], Allocations) {
   while self.tree.spine_len() > 0 {
     self.pop(ix)
   }
-  (self.tree, self.allocs)
 }
 
 ///|
@@ -233,6 +238,14 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
 
   if scan_blank_line(input.exact_view(start=ix)) is Some(n) {
     guard self.tree.peek_up() is Some(node_ix) else {
+      // KFC permits a definition marker after blank lines to reclaim the paragraph.
+      if self.preview && !self.open_metadata && ix + n < input.length() {
+        let rest = input.exact_view(start=ix + n)
+        let next = rest.get(scan_whitespace_no_nl(rest))
+        if next is Some(ch) && ch != ':' && ch != '\n' && ch != '\r' {
+          self.stable_end = ix + n
+        }
+      }
       self.last_line_blank = true
       return ix + n
     }
@@ -262,7 +275,7 @@ fn FirstPass::parse_block(self : FirstPass, start_ix : Int32) -> Int32 {
 
   // metadata blocks cannot be indented
   if indent == 0 {
-    if scan_metadata_block(
+    if self.scan_metadata_block(
         input.exact_view(start=ix),
         self.options.contains(enable_yaml_style_metadata_blocks()),
         self.options.contains(enable_pluses_delimited_metadata_blocks()),
